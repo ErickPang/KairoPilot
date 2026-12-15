@@ -1,4 +1,3 @@
-import React from 'react';
 import {createRoot} from 'react-dom/client';
 import App from '../src/renderer/App';
 import {I18nProvider} from '../src/renderer/components/layout/I18nProvider';
@@ -11,7 +10,10 @@ import '../src/renderer/index.css';
 installWorkbenchPreview();
 const original=window.kairo.invoke as (channel:string,...args:unknown[])=>Promise<unknown>;
 const titles=['项目资料整理','绘本分镜提示词','主题讲解视频','AI 新闻核验','公开关键词调研','邮件处理助手'];
-let skills:SkillSummary[]=titles.map((name,index)=>({id:`fixture-${index}`,name,description:index===4?'按公开来源整理关键词、检查搜索意图并保留核验依据。'.repeat(8):['整理项目中的资料，形成摘要与后续核验清单。','按布局和风格生成语义一致的绘本分镜提示词。','根据主题设计画面，以配音为主线制作讲解视频。','核验官方来源，整理新闻事实与创作方向。','按公开来源整理关键词与核验依据。','通过工具处理邮件，发送前遵守用户授权。'][index],content:`# ${name}\n\n仅用于界面验收的合成技能内容。\n执行前核对用户目标与授权。${index===1?'\n合成技能正文\n'.repeat(100):''}`,source:index<4?'public':'agent',allowedTools:['Read'],removable:true,version:'1.0.0',rollbackAvailable:index===0}));
+let skills:SkillSummary[]=titles.map((name,index)=>({id:`fixture-${index}`,name,description:index===4?'按公开来源整理关键词、检查搜索意图并保留核验依据。'.repeat(8):['整理项目中的资料，形成摘要与后续核验清单。','按布局和风格生成语义一致的绘本分镜提示词。','根据主题设计画面，以配音为主线制作讲解视频。','核验官方来源，整理新闻事实与创作方向。','按公开来源整理关键词与核验依据。','通过工具处理邮件，发送前遵守用户授权。'][index],content:`# ${name}\n\n仅用于界面验收的合成技能内容。\n执行前核对用户目标与授权。${index===1?'\n合成技能正文\n'.repeat(100):''}`,source:index<4?'public':'agent',allowedTools:['Read'],
+  whenToUse:'',arguments:[],userInvocable:true,modelInvocable:true,executionMode:'inline',
+  skillDir:`/synthetic/fixture-${index}`,skillFilePath:`/synthetic/fixture-${index}/SKILL.md`,
+  removable:true,version:'1.0.0',rollbackAvailable:index===0}));
 let plugins:PluginRegistryEntry[]=Array.from({length:28},(_,index)=>({id:`plugin-fixture-${index}`,name:['资料检索助手','文件格式转换','项目检查工具','文档提取助手'][index%4]+(index>3?` ${index}`:''),description:'仅用于界面验收的合成插件，按用户目标处理资料并保留结果。',version:'1.0.0',author:'Synthetic fixture',installedAt:100-index,filePath:'/synthetic/plugins/fixture.js',scope:'public',enabled:true,riskLevel:'medium',tools:[{name:'synthetic_read',description:'合成工具'}],capabilities:[{id:'read',label:'读取指定文件',description:'合成权限说明',riskLevel:'low',requiredPermissions:{fileSystem:{read:true}}}],previousVersion:{version:'0.9.0',filePath:'/synthetic/backup.js',backedUpAt:1}}));
 window.kairo.invoke=(async(channel:string,...args:unknown[])=>{
   if(channel===C.configGetAll){const config=await original(channel,...args) as KairoPilotConfig;const count=Number(new URLSearchParams(location.search).get('model-count')||1);config.models.providers=Object.fromEntries(Array.from({length:count},(_,index)=>[index?'provider'+index:'preview',{provider:'custom',apiKey:'',baseUrl:'',model:[{id:'demo-model',name:'Synthetic model'}]}]));return config;}

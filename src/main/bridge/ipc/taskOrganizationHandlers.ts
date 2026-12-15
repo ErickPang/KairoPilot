@@ -31,7 +31,7 @@ export function registerTaskOrganizationHandlers() {
   });
   const cursor = z.object({ updatedAt: z.number().int().nonnegative(), id });
   ipcMain.handle(KAIRO_INVOKE.chatQuerySessions, (_, value) => {
-    const query = z.object({ projectId: id.nullable().optional(), filter: z.enum(['open', 'archived', 'unread', 'all']).optional(), search: z.string().max(1000).optional(), limit: z.number().int().min(1).max(100).optional(), before: cursor.optional(), includeSessionId: id.optional(), includeActiveSession: z.boolean().optional() }).strict().parse(value || {});
+    const query = z.object({ hideEmpty: z.boolean().optional(), includeAttention: z.boolean().optional(), projectId: id.nullable().optional(), filter: z.enum(['open', 'archived', 'unread', 'all']).optional(), search: z.string().max(1000).optional(), limit: z.number().int().min(1).max(100).optional(), before: cursor.optional(), includeSessionId: id.optional(), includeActiveSession: z.boolean().optional() }).strict().parse(value || {});
     return querySessionPage(undefined,query);
   });
   ipcMain.handle(KAIRO_INVOKE.chatGetActiveSummary, () => getActiveSessionSummary(undefined));

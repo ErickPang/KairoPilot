@@ -1,3 +1,4 @@
+import { captureNativePage } from './native-capture';
 import {pluginPackages} from '../src/main/core/plugins/packageManager';
 import {permissionGuardForSession} from '../src/main/services/projectService';
 import {readKairoPilotConfig,saveKairoPilotConfig} from '../src/main/store/config';
@@ -70,7 +71,7 @@ export async function verifyCapabilities(window:BrowserWindow,invoke:<T=unknown>
  await js(`Array.from(document.querySelectorAll('[data-run-summary]')).at(-1).click()`);
  assert(await js(`!document.querySelector('.conversation-run-info, [data-request-budget], [data-instruction-sources], .workbench-run-meta')`),'B2: conversation omits internal run metadata, instructions and budget details');
  await wait(`document.querySelector('[data-nav-tab=settings]') && !document.querySelector('[data-nav-tab=settings]').disabled`);await js(`document.querySelector('[data-nav-tab=settings]').click()`);await wait(`document.querySelector('[data-settings-section=model]')`);await js(`document.querySelector('[data-settings-section=model]').click()`);await wait(`document.querySelector('.config-card .card-actions button')`);await js(`document.querySelector('.config-card .card-actions button').click()`);
- assert(await wait(`document.querySelector('[data-model-context-limits] input')`),'B2: model settings expose optional per-model context limits');await js(`(()=>{const node=document.querySelector('[data-model-context-limits]');node.open=true;node.scrollIntoView({block:'center'});})()`);await new Promise(resolve=>setTimeout(resolve,200));fs.writeFileSync(path.join(output,'batch2-model-limits.png'),(await window.webContents.capturePage()).toPNG());
+ assert(await wait(`document.querySelector('[data-model-context-limits] input')`),'B2: model settings expose optional per-model context limits');await js(`(()=>{const node=document.querySelector('[data-model-context-limits]');node.open=true;node.scrollIntoView({block:'center'});})()`);await new Promise(resolve=>setTimeout(resolve,200));fs.writeFileSync(path.join(output,'batch2-model-limits.png'),(await captureNativePage(window)).toPNG());
  await js(`document.querySelector('[data-settings-back]').click()`);
 
 }

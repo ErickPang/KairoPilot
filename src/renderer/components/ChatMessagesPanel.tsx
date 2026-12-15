@@ -1,3 +1,4 @@
+import { ITERATION_LIMIT_REACHED, MODEL_OUTPUT_TRUNCATED } from '../../shared/runLimits';
 import { useTranslation } from '../hooks/useTranslation';
 import type { useConversationFeed } from '../hooks/useConversationFeed';
 import { KAIRO_INVOKE } from '../../shared/ipc';
@@ -72,28 +73,17 @@ const MessageBody = React.memo(function MessageBody({
   );
 });
 
-interface MessageRowProps extends MessageBodyProps {
-  className?: string;
-}
+// Pass primitive text props through the memo boundary instead of a new message object.
+type MessageRowProps = Omit<MessageBodyProps, 'msg'> & Pick<Message, 'role' | 'content' | 'attachments' | 'references' | 'skillMentions'>;
 
 const MessageRow = React.memo(function MessageRow({
-  className = '',
-  onViewReference,
-  markdownComponents,
-  msg,
-  t,
-  toRenderableMarkdown
+  onViewReference, markdownComponents, t, toRenderableMarkdown, ...msg
 }: MessageRowProps) {
   return (
-    <div className={`message ${msg.role} ${className}`}>
+    <div className={`message ${msg.role}`}>
       <div className="message-content">
-        <MessageBody
-          onViewReference={onViewReference}
-          markdownComponents={markdownComponents}
-          msg={msg}
-          t={t}
-          toRenderableMarkdown={toRenderableMarkdown}
-        />
+        <MessageBody onViewReference={onViewReference} markdownComponents={markdownComponents}
+          msg={msg} t={t} toRenderableMarkdown={toRenderableMarkdown}/>
       </div>
     </div>
   );
@@ -107,7 +97,12 @@ export const ChatMessagesPanel = React.memo(function ChatMessagesPanel(props: Ch
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [loading, run]);
-  const row = (item: ConversationItem) => <MessageRow key={item.id} msg={{ role: item.kind === 'user' ? 'user' : 'assistant', content: item.content, attachments: item.attachments, references: item.references, skillMentions: item.skillMentions }} onViewReference={props.onViewReference} markdownComponents={props.markdownComponents} t={t} toRenderableMarkdown={props.toRenderableMarkdown}/>;
+  const row = (item: ConversationItem) => (
+    <MessageRow key={item.id} role={item.kind === 'user' ? 'user' : 'assistant'} content={item.content}
+      attachments={item.attachments} references={item.references} skillMentions={item.skillMentions}
+      onViewReference={props.onViewReference} markdownComponents={props.markdownComponents}
+      t={t} toRenderableMarkdown={props.toRenderableMarkdown}/>
+  );
   const rounds = feed.data?.rounds || [];
   return <div className="conversation-viewport"><div ref={containerRef} className="messages-container">
     {feed.error && <p role="alert" className="workbench-error">{feed.error}</p>}
@@ -117,11 +112,11 @@ export const ChatMessagesPanel = React.memo(function ChatMessagesPanel(props: Ch
     </div>}
     {!rounds.length && !loading && <div className="chat-empty-state"><h2 className="chat-empty-title">{t('chat.startTaskTitle')}</h2><p className="chat-empty-description">{t('chat.startTaskDescription')}</p></div>}
     {rounds.map(round => <section className="conversation-round" data-conversation-round={round.run.id} key={round.run.id}>
-      {round.items.filter(item => item.kind === 'user').map(row)}
+      {round.items.filter(item => item.kind === 'user' && !item.steering).map(row)}
       <ConversationProcess run={round.run} now={now} live={isRunUnsettled(round.run) && round.run.status !== 'paused'}>
         <div className="conversation-process-body">
-          {round.items.filter(item => item.kind !== 'user' && item.kind !== 'final').map(item => item.kind === 'tool' ? <ToolActivity key={item.id} item={item} sessionId={sessionId!}/> : row(item))}
-          {round.run.error && <p className="workbench-error" role="alert">{round.run.error}</p>}
+          {round.items.filter(item => (item.kind !== 'user' || item.steering) && item.kind !== 'final').map(item => item.kind === 'tool' ? <ToolActivity key={item.id} item={item} sessionId={sessionId!}/> : row(item))}
+          {round.run.error && round.run.error !== ITERATION_LIMIT_REACHED && <p className="workbench-error" role="alert">{round.run.error === MODEL_OUTPUT_TRUNCATED ? t('progress.outputTruncated') : round.run.error}</p>}
           {isRunUnsettled(round.run) && !round.items.some(item => item.status === 'running' && (item.kind === 'tool' || item.kind === 'draft')) && <div className="conversation-activity" role="status" data-run-activity>{t(round.run.status === 'waiting_approval' ? 'progress.waiting' : round.run.status === 'paused' ? 'progress.paused' : 'progress.thinking')}</div>}
         </div>
       </ConversationProcess>

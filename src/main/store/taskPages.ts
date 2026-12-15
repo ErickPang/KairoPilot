@@ -1,10 +1,11 @@
+import { SESSION_HAS_CONTENT_SQL } from './sessionVisibility';
 import type { MessagePageQuery, SessionListPage, SessionListQuery, SessionMessagePage, SessionSummary } from '../../shared/contracts';
 import type { ChatMessage } from '../core/llm/types';
 import { getDb } from './chat';
 import { mapSessionRowToSummary, SESSION_TITLE_PREVIEW_SQL } from './chatStoreUtils';
 import { mapMessageRowToChatMessage, isVisibleSessionMessage } from './chatMessageUtils';
 
-const summarySelect = `SELECT sessions.*, ${SESSION_TITLE_PREVIEW_SQL} AS first_user_content, (SELECT status FROM runs WHERE session_id = sessions.id ORDER BY updated_at DESC, created_at DESC, rowid DESC LIMIT 1) AS run_status FROM sessions`;
+const summarySelect = `SELECT sessions.*, CAST((SELECT value FROM app_state WHERE key='nav:pin:'||sessions.id) AS INTEGER) AS pinned_at, ${SESSION_TITLE_PREVIEW_SQL} AS first_user_content, (SELECT status FROM runs WHERE session_id = sessions.id ORDER BY updated_at DESC, created_at DESC, rowid DESC LIMIT 1) AS run_status FROM sessions`;
 type SummaryRow = Parameters<typeof mapSessionRowToSummary>[0];
 
 export function getOwnedSessionSummary(agentId: string | undefined, sessionId: string): SessionSummary | null {
@@ -33,7 +34,14 @@ export function querySessionPage(agentId: string | undefined, query: SessionList
     where.push("COALESCE(" + SESSION_TITLE_PREVIEW_SQL + ", title) LIKE ? ESCAPE '\\'");
     values.push(`%${query.search.trim().replace(/[\\%_]/g, (value) => `\\${value}`)}%`);
   }
+  if (query.hideEmpty) {
+    where.push(`(${SESSION_HAS_CONTENT_SQL}${query.includeSessionId ? ' OR sessions.id=?' : ''})`);
+    if (query.includeSessionId) values.push(query.includeSessionId);
+  }
   const condition = where.join(' AND ');
+  const attentionItems = query.includeAttention ? (getDb().prepare(`${summarySelect} WHERE ${condition}
+    AND ((SELECT status FROM runs WHERE session_id=sessions.id ORDER BY updated_at DESC,created_at DESC,rowid DESC LIMIT 1) IN ('running','waiting_approval','paused') OR EXISTS(SELECT 1 FROM app_state WHERE key='nav:pin:'||sessions.id)${query.includeSessionId ? ' OR sessions.id=?' : ''})
+    ORDER BY ${query.includeSessionId ? '(sessions.id=?) DESC,' : ''} EXISTS(SELECT 1 FROM app_state WHERE key='nav:pin:'||sessions.id) DESC,updated_at DESC,id DESC LIMIT 201`).all(...values, ...(query.includeSessionId ? [query.includeSessionId, query.includeSessionId] : [])) as SummaryRow[]).map(mapSessionRowToSummary) : undefined;
   const total = (getDb().prepare(`SELECT COUNT(*) AS count FROM sessions WHERE ${condition}`).get(...values) as { count: number }).count;
   if (query.before) {
     where.push('(updated_at < ? OR (updated_at = ? AND id < ?))');
@@ -43,7 +51,7 @@ export function querySessionPage(agentId: string | undefined, query: SessionList
   const rows = getDb().prepare(`${summarySelect} WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT ?`).all(...values, limit + 1) as SummaryRow[];
   const items = rows.slice(0, limit).map(mapSessionRowToSummary);
   const last = items[items.length - 1];
-  return { items, total, ...(rows.length > limit && last ? { nextCursor: { updatedAt: last.updatedAt, id: last.id } } : {}), ...(query.includeSessionId || query.includeActiveSession ? { selectedSession: (query.includeSessionId ? getOwnedSessionSummary(agentId, query.includeSessionId) : getActiveSessionSummary(agentId)) || undefined } : {}) };
+  return { items, total, ...(attentionItems ? { attentionItems } : {}), ...(rows.length > limit && last ? { nextCursor: { updatedAt: last.updatedAt, id: last.id } } : {}), ...(query.includeSessionId || query.includeActiveSession ? { selectedSession: (query.includeSessionId ? getOwnedSessionSummary(agentId, query.includeSessionId) : getActiveSessionSummary(agentId)) || undefined } : {}) };
 }
 
 export function getSessionMessagePage(agentId: string | undefined, query: MessagePageQuery): SessionMessagePage<ChatMessage> {

@@ -1,10 +1,12 @@
 import {
   registerPreparedAttachments,
+  getSessionAttachmentById,
   isStoredAttachmentReferenced,
   getSessionById
 } from '../store/chat';
 import {
   deleteAttachmentFile,
+  rollbackUploads,
   getWorkspaceAttachmentUploadsRoot,
   prepareChatAttachments,
   scheduleAttachmentCleanup
@@ -45,7 +47,12 @@ export async function prepareAttachmentsForActiveAgent(params: {
     workspace: agent.workspace,
     files: params.files
   });
-  registerPreparedAttachments(session.id, attachments);
+  try {
+    registerPreparedAttachments(session.id, attachments);
+  } catch (error) {
+    await rollbackUploads(agent.workspace, session.id, attachments.map(file => file.storedPath));
+    throw error;
+  }
   const cleanup = scheduleAttachmentCleanup(agent.workspace, isStoredAttachmentReferenced);
 
   addAuditLog({
@@ -92,13 +99,17 @@ export async function deleteAttachmentForActiveSession(params: {
     throw new Error(ACTIVE_SESSION_ATTACHMENT_ERROR);
   }
 
-  const deleted = await deleteAttachmentFile(params.attachment);
+  const stored = getSessionAttachmentById(params.attachment.id, session.id);
+  if (!stored || stored.storedPath !== params.attachment.storedPath) throw new Error(ACTIVE_SESSION_ATTACHMENT_ERROR);
+  const workspace = getWorkbenchConfig().managementRoot;
+  if (!workspace) throw new Error(ACTIVE_AGENT_WORKSPACE_ERROR);
+  const deleted = await deleteAttachmentFile(stored, workspace);
   addAuditLog({
     tool: 'delete_attachment',
     args: {
       sessionId: params.sessionId,
       attachmentId: params.attachment.id,
-      name: params.attachment.name
+      name: stored.name
     },
     result: { deleted },
     sessionId: params.sessionId,

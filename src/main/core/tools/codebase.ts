@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { ToolDefinition } from '../llm/types';
 import { toolError, toolOk } from './result';
 import type { PermissionGuard } from '../security/permissions';
+import { scanFiles } from './fileSearch';
 
 const execFileAsync = promisify(execFile);
 
@@ -81,11 +82,12 @@ function isBinaryFile(ext: string): boolean {
 // Recursively collect files, respecting binary/text and glob/type filters
 async function collectFiles(
   dir: string,
-  options: { glob?: string; type?: string; maxFiles?: number; includeBinary?: boolean },
+  options: { glob?: string; type?: string; maxFiles?: number; includeBinary?: boolean; signal?: AbortSignal },
   relativeRoot: string = dir,
   results: string[] = [],
   canRead?: (target: string) => boolean
 ): Promise<string[]> {
+  options.signal?.throwIfAborted();
   if ((canRead && !canRead(dir)) || results.length >= (options.maxFiles ?? 10000)) return results;
   let entries: Dirent[];
   try {
@@ -102,6 +104,7 @@ async function collectFiles(
     return results;
   }
   for (const entry of entries) {
+    options.signal?.throwIfAborted();
     if (entry.name.startsWith('.') && entry.name !== '.') continue;
     if (entry.name === 'node_modules' || entry.name === '.git') continue;
     const fullPath = path.join(dir, entry.name);
@@ -142,6 +145,7 @@ async function nativeGrep(
     contextAfter?: number;
     context?: number;
     canRead?: (target: string) => boolean;
+    signal?: AbortSignal;
   }
 ): Promise<GrepMatch[]> {
   const flags = options.caseInsensitive ? 'iu' : 'u';
@@ -156,63 +160,69 @@ async function nativeGrep(
   const files = await collectFiles(rootDir, {
     glob: options.glob,
     type: options.type,
+    signal: options.signal,
   }, rootDir, [], options.canRead);
   const results: GrepMatch[] = [];
   const limit = options.headLimit ?? DEFAULT_MAX_RESULTS;
 
-  for (const file of files) {
-    if (results.length >= limit) break;
-    let stat: { size: number };
+  // Read a bounded batch concurrently, but consume it in traversal order for head_limit.
+  async function readCandidate(file: string) {
     try {
-      stat = await fs.stat(file);
+      const stat = await fs.stat(file);
+      if (!stat.isFile() || stat.size > MAX_FILE_SIZE_BYTES || (options.canRead && !options.canRead(file))) return;
+      return await fs.readFile(file, { encoding: 'utf-8', signal: options.signal });
     } catch {
-      continue;
+      options.signal?.throwIfAborted();
+      return;
     }
-    if (stat.size > MAX_FILE_SIZE_BYTES) continue;
+  }
 
-    let content: string;
-    try {
-      content = await fs.readFile(file, 'utf-8');
-    } catch {
-      continue;
-    }
-
-    const lines = content.split('\n');
-    const matchedLines = new Set<number>();
-    if (options.multiline) {
-      const lineStarts: number[] = [];
-      let offset = 0;
-      for (const line of lines) {
-        lineStarts.push(offset);
-        offset += line.length + 1;
-      }
-      let firstLine = 0;
-      // matchAll advances past zero-length matches, including Unicode characters.
-      for (const match of content.matchAll(regex)) {
-        while (firstLine + 1 < lines.length && lineStarts[firstLine + 1] <= match.index) firstLine++;
-        const end = match.index + Math.max(0, match[0].length - 1);
-        for (let line = firstLine; line < lines.length && lineStarts[line] <= end; line++) {
-          matchedLines.add(line);
+  const concurrency = 4;
+  for (let start = 0; start < files.length && results.length < limit; start += concurrency) {
+    options.signal?.throwIfAborted();
+    const batch = files.slice(start, start + concurrency);
+    const contents = await Promise.all(batch.map(readCandidate));
+    for (const [index, content] of contents.entries()) {
+      if (results.length >= limit) break;
+      if (content === undefined) continue;
+      const file = batch[index];
+      const lines = content.split('\n');
+      const matchedLines = new Set<number>();
+      if (options.multiline) {
+        const lineStarts: number[] = [];
+        let offset = 0;
+        for (const line of lines) {
+          lineStarts.push(offset);
+          offset += line.length + 1;
+        }
+        let firstLine = 0;
+        // matchAll advances past zero-length matches, including Unicode characters.
+        for (const match of content.matchAll(regex)) {
+          while (firstLine + 1 < lines.length && lineStarts[firstLine + 1] <= match.index) firstLine++;
+          const end = match.index + Math.max(0, match[0].length - 1);
+          for (let line = firstLine; line < lines.length && lineStarts[line] <= end; line++) {
+            matchedLines.add(line);
+            if (matchedLines.size >= limit) break;
+          }
           if (matchedLines.size >= limit) break;
         }
-        if (matchedLines.size >= limit) break;
+      } else {
+        for (let i = 0; i < lines.length; i++) {
+          if (regex.test(lines[i])) matchedLines.add(i);
+          if (matchedLines.size >= limit) break;
+        }
       }
-    } else {
-      for (let i = 0; i < lines.length; i++) {
-        if (regex.test(lines[i])) matchedLines.add(i);
-        if (matchedLines.size >= limit) break;
-      }
-    }
-    const before = options.contextBefore ?? options.context ?? 0;
-    const after = options.contextAfter ?? options.context ?? 0;
-    let lastEmittedLine = -1;
-    for (const line of matchedLines) {
-      for (let i = Math.max(0, line - before, lastEmittedLine + 1); i <= Math.min(lines.length - 1, line + after); i++) {
-        results.push({ file, line: i + 1, content: lines[i] });
-        lastEmittedLine = i;
+      const before = options.contextBefore ?? options.context ?? 0;
+      const after = options.contextAfter ?? options.context ?? 0;
+      let lastEmittedLine = -1;
+      for (const line of matchedLines) {
+        for (let i = Math.max(0, line - before, lastEmittedLine + 1); i <= Math.min(lines.length - 1, line + after); i++) {
+          results.push({ file, line: i + 1, content: lines[i] });
+          lastEmittedLine = i;
+          if (results.length >= limit) break;
+        }
         if (results.length >= limit) break;
       }
-      if (results.length >= limit) break;
     }
   }
 
@@ -291,7 +301,7 @@ const grepParamsSchema = z.object({
   multiline: z.boolean().optional().describe('Enable multiline mode for cross-line patterns.'),
 });
 
-async function grepExecute(rawArgs: Record<string, unknown>, canRead?: (target: string) => boolean) {
+async function grepExecute(rawArgs: Record<string, unknown>, canRead?: (target: string) => boolean, signal?: AbortSignal) {
   const args = grepParamsSchema.parse(rawArgs);
   const searchPath = args.path ? path.resolve(args.path as string) : process.cwd();
   const effectiveLimit = args.head_limit && args.head_limit > 0 ? args.head_limit : DEFAULT_MAX_RESULTS;
@@ -306,7 +316,7 @@ async function grepExecute(rawArgs: Record<string, unknown>, canRead?: (target: 
     contextBefore: args.output_mode === 'content' ? args['-B'] : undefined,
     contextAfter: args.output_mode === 'content' ? args['-A'] : undefined,
     context: args.output_mode === 'content' ? args['-C'] : undefined,
-    canRead,
+    canRead, signal,
   };
 
   if (!canRead && await isRipgrepAvailable()) {
@@ -376,7 +386,7 @@ const globParamsSchema = z.object({
   path: z.string().optional().describe('The directory to search in. Defaults to current working directory.'),
 });
 
-async function globExecute(rawArgs: Record<string, unknown>, canRead?: (target: string) => boolean) {
+async function globExecute(rawArgs: Record<string, unknown>, canRead?: (target: string) => boolean, signal?: AbortSignal) {
   const args = globParamsSchema.parse(rawArgs);
   const searchPath = args.path ? path.resolve(args.path as string) : process.cwd();
 
@@ -390,26 +400,33 @@ async function globExecute(rawArgs: Record<string, unknown>, canRead?: (target: 
     return toolError(`Path is not a directory: ${searchPath}`);
   }
 
-  const files = await collectFiles(searchPath, {
-    glob: args.pattern,
-    maxFiles: 5000,
-    includeBinary: true,
-  }, searchPath, [], canRead);
+  const scan = await scanFiles(searchPath, {
+    canRead, signal,
+    matches: file => matchesGlob(path.relative(searchPath, file), args.pattern)
+  });
 
-  // Sort by modification time (newest first)
   const withStats: { file: string; mtime: number }[] = [];
-  for (const file of files.slice(0, 1000)) {
-    try {
-      const s = await fs.stat(file);
-      withStats.push({ file, mtime: s.mtimeMs });
-    } catch {
-      withStats.push({ file, mtime: 0 });
-    }
+  for (let offset = 0; offset < scan.files.length; offset += 32) {
+    signal?.throwIfAborted();
+    const batch = await Promise.all(scan.files.slice(offset, offset + 32).map(async file => {
+      try {
+        return { file, mtime: (await fs.stat(file)).mtimeMs };
+      } catch {
+        return { file, mtime: 0 };
+      }
+    }));
+    withStats.push(...batch);
   }
-  withStats.sort((a, b) => b.mtime - a.mtime);
+  signal?.throwIfAborted();
+  withStats.sort((left, right) => right.mtime - left.mtime || left.file.localeCompare(right.file));
 
-  const result = withStats.map((e) => e.file).slice(0, DEFAULT_MAX_RESULTS);
-  return toolOk({ matches: result });
+  return toolOk({
+    matches: withStats.slice(0, DEFAULT_MAX_RESULTS).map(entry => entry.file),
+    scanTruncated: scan.scanTruncated,
+    resultsTruncated: withStats.length > DEFAULT_MAX_RESULTS,
+    scannedEntries: scan.scannedEntries,
+    unreadableDirectories: scan.unreadableDirectories
+  });
 }
 
 export const GlobTool: ToolDefinition = {
@@ -417,11 +434,12 @@ export const GlobTool: ToolDefinition = {
   description:
     'Fast file pattern matching tool that works with any codebase size.\n' +
     '- Supports glob patterns like "**/*.js" or "src/**/*.ts".\n' +
-    '- Returns matching file paths sorted by modification time.\n' +
+    '- Returns matching file paths sorted by modification time across the scanned candidates.\n' +
+    '- scanTruncated means the bounded scan is incomplete; narrow the directory or pattern. resultsTruncated means only the newest 250 matches are shown.\n' +
     '- Use this tool when you need to find files by name patterns.\n' +
     '- CRITICAL: directory MUST be an absolute path, relative paths are not accepted.',
   parameters: globParamsSchema,
-  execute: (args) => globExecute(args),
+  execute: (args, signal) => globExecute(args, undefined, signal),
   metadata: { source: 'builtin', riskLevel: 'low' },
 };
 
@@ -502,8 +520,8 @@ export const EditTool: ToolDefinition = {
 export function createCodebaseTools(workspace: string, guard: PermissionGuard): ToolDefinition[] {
   const canRead = (target: string) => guard.checkFileSystem(target, 'read');
   return [
-    { ...GrepTool, execute: (args) => grepExecute({ ...args, path: args.path || workspace }, canRead) },
-    { ...GlobTool, execute: (args) => globExecute({ ...args, path: args.path || workspace }, canRead) },
+    { ...GrepTool, execute: (args, signal) => grepExecute({ ...args, path: args.path || workspace }, canRead, signal) },
+    { ...GlobTool, execute: (args, signal) => globExecute({ ...args, path: args.path || workspace }, canRead, signal) },
     EditTool
   ];
 }

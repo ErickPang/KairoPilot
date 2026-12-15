@@ -6,19 +6,24 @@ module.exports = {
     'plugin:@typescript-eslint/recommended',
     'plugin:react-hooks/recommended',
   ],
-  ignorePatterns: ['dist', '.eslintrc.cjs'],
+  ignorePatterns: ['/dist/', '/dist-ssr/', '/dist-electron/', '/release/', '/output/', '/coverage/', '.eslintrc.cjs'],
   parser: '@typescript-eslint/parser',
   plugins: ['react-refresh'],
+  overrides: [
+    {
+      files: ['src/main/**/*.ts', 'src/preload/**/*.ts', 'scripts/**/*.ts', 'vite.config.ts'],
+      env: { node: true, browser: false },
+    },
+    {
+      files: ['src/**/*.{ts,tsx}'],
+      rules: { 'no-console': ['error', { allow: ['warn', 'error'] }] },
+    },
+  ],
   rules: {
     'react-refresh/only-export-components': [
       'warn',
       { allowConstantExport: true },
     ],
-    // === 工程化加强规则（当前 off，后续逐步开启） ===
-    // 禁止 console.log 调用（保留 error/warn）
-    'no-console': 'off',
-    // 禁止超过 3 层相对路径导入
-    'no-restricted-imports': 'off',
     // 未使用变量允许 _ 前缀参数
     '@typescript-eslint/no-unused-vars': ['error', {
       'argsIgnorePattern': '^_',

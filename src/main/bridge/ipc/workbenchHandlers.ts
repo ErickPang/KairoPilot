@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron';
 import { z } from 'zod';
 import { KAIRO_INVOKE } from '../../../shared/ipc';
-import { updateProjectRules, bindActiveProject, createActiveProject, listActiveProjects, renameActiveProject, detachActiveProject, continueActiveProject } from '../../services/projectService';
+import { updateProjectRules, bindActiveProject, createActiveProject, listActiveProjects, renameActiveProject, deleteActiveProject, detachActiveProject, continueActiveProject } from '../../services/projectService';
 import { getOwnedArtifactDiff, getTaskResults, getWorkingDirectoryDiff, getTaskChanges, getTaskChangeDiff } from '../../services/taskResultsService';
 
 export function registerWorkbenchHandlers() {
@@ -14,6 +14,7 @@ export function registerWorkbenchHandlers() {
     const input = z.object({ projectId: id, name: z.string().trim().min(1).max(100) }).strict().parse(value);
     return renameActiveProject(input.projectId, input.name);
   });
+  ipcMain.handle(KAIRO_INVOKE.projectDelete, (_, value) => deleteActiveProject(id.parse(value)));
   ipcMain.handle(KAIRO_INVOKE.projectDetach, (_, value) => detachActiveProject(id.parse(value)));
   ipcMain.handle(KAIRO_INVOKE.projectContinue, (_, value) => {
     const input = z.object({ projectId: id, name: z.string().trim().min(1).max(100), rootPath: z.string().min(1).max(4000) }).strict().parse(value);

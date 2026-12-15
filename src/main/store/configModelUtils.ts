@@ -15,6 +15,7 @@ export function normalizeProvider(provider: Partial<ProviderConfig> & { model?: 
   const modelList = provider.model.map(item => {
     if (!item || typeof item.id !== 'string' || !item.id.trim() || typeof item.name !== 'string' || !item.name.trim()) throw new Error(`Invalid model entry for ${providerKey}.`);
     if (item.contextWindowTokens !== undefined && (!Number.isInteger(item.contextWindowTokens) || item.contextWindowTokens < 4096 || item.contextWindowTokens > 2000000)) throw new Error(`Invalid model context limit for ${providerKey}.`);
+    if (item.capabilities && (!['unknown','supported','unsupported'].includes(item.capabilities.images) || !['unknown','supported','unsupported'].includes(item.capabilities.tools))) throw new Error(`Invalid model capabilities for ${providerKey}.`);
     return { ...item };
   });
 

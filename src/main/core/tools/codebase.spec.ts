@@ -13,6 +13,14 @@ afterEach(async()=>{await fs.rm(root,{recursive:true,force:true});});
 function grep(){const permissions=createDefaultAgentPermissions();permissions.executionProfile='read_only_workspace';permissions.fileSystem={read:true,write:false,allowedPaths:[root]};return createCodebaseTools(root,new PermissionGuard(permissions))[0];}
 async function matches(args:Record<string,unknown>){const result=await grep().execute(args) as ToolSuccessResult<{matches:string[]}>;expect(result.ok).toBe(true);return result.data.matches;}
 describe('permission-checked native grep',()=>{
+ it('keeps traversal order across batches and stops on cancellation',async()=>{
+  for (let index=0;index<10;index++) await fs.writeFile(path.join(root,`${index}.txt`),'needle');
+  const order=await fs.readdir(root,{withFileTypes:true});
+  expect(await matches({pattern:'needle',head_limit:6})).toEqual(order.slice(0,6).map(file=>path.join(root,file.name)));
+  const controller=new AbortController();
+  controller.abort(new Error('search cancelled'));
+  await expect(grep().execute({pattern:'needle'},controller.signal)).rejects.toThrow('search cancelled');
+ });
  it('supports brace, recursive and basename glob filters',async()=>{
   await fs.mkdir(path.join(root,'src'));
   for(const name of ['a.ts','src/b.tsx','src/c.js'])await fs.writeFile(path.join(root,name),'needle');
@@ -72,6 +80,25 @@ describe('permission-checked native grep',()=>{
 });
 
 describe('permission-checked glob',()=>{
+ it('sorts all scanned matches before selecting the newest results', async () => {
+  for (let offset = 0; offset < 1200; offset += 50) {
+   await Promise.all(Array.from({length: 50}, (_, index) => fs.writeFile(path.join(root, `report-${offset + index}.txt`), '')));
+  }
+  const entries: string[] = [];
+  for await (const entry of await fs.opendir(root)) entries.push(entry.name);
+  const newest = path.join(root, entries[entries.length - 1]);
+  const timestamp = new Date(Date.now() + 60000);
+  await fs.utimes(newest, timestamp, timestamp);
+  const permissions = createDefaultAgentPermissions();
+  permissions.executionProfile = 'read_only_workspace';
+  permissions.fileSystem = {read: true, write: false, allowedPaths: [root]};
+  const glob = createCodebaseTools(root, new PermissionGuard(permissions))[1];
+  const result = await glob.execute({pattern: '*.txt'}) as ToolSuccessResult<{matches: string[]; scanTruncated: boolean; resultsTruncated: boolean}>;
+  expect(result.ok).toBe(true);
+  expect(result.data.matches).toHaveLength(250);
+  expect(result.data.matches[0]).toBe(newest);
+  expect(result.data).toMatchObject({scanTruncated: false, resultsTruncated: true});
+ });
  it('finds images and documents while grep still excludes binary extensions and denied paths',async()=>{
   const files=['photo.png','guide.pdf','report.pdf','notes.md'];
   for(const name of files)await fs.writeFile(path.join(root,name),'needle');

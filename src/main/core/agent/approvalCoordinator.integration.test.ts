@@ -281,6 +281,7 @@ vi.mock('../../store/chat', () => ({
   getLatestContextSnapshot(runId: string) {
     const snapshots = chatState.contextSnapshots
       .filter((entry) => entry.runId === runId)
+      .reverse() // Match SQLite's rowid DESC tie-breaker within the same millisecond.
       .sort((left, right) => Number(right.createdAt) - Number(left.createdAt));
     return snapshots[0] ? clone(snapshots[0].snapshot) : null;
   },
@@ -457,6 +458,31 @@ describe('approvalCoordinator integration', () => {
     expect(chat.getLatestRunContextSummary(run.id)).toEqual(expect.objectContaining({
       runId: run.id, unresolvedApprovals: 'delete_file /tmp/demo.txt'
     }));
+  });
+
+  it('checks the original checkpoint against the digest before resolving a redacted approval', () => {
+    const session = chat.createSession('Redaction', 'agent-1');
+    const run = chat.createRun(session.id, 'agent-1', 'test');
+    const step = chat.createRunStep(run.id, 'tool_call', 'test');
+    const displayArgs = { token: '[REDACTED]' };
+    const args = { token: 'private-fixture' };
+    const { approvalId } = approvalCoordinator.createApprovalRequest({
+      runId: run.id, sessionId: session.id, toolName: 'test', args, displayArgs,
+      riskLevel: 'high', approvalMode: 'always', policyTags: [], redacted: true, callId: 'c',
+      toolRecordId: chat.createToolCallRecord(run.id, step.id, 'test', displayArgs), toolStepId: step.id,
+      iterations: 1, lastUserInput: 'test', contextSummary: createContextSummary(),
+      persistSnapshot: patch => { chat.saveContextSnapshot(run.id, patch, patch.stepId); },
+      emitUpdate: () => undefined
+    });
+    const record = chat.getApprovalRecord(approvalId)!;
+    expect(record.args).toEqual(displayArgs);
+    expect(JSON.stringify(record)).not.toContain(args.token);
+    const snapshot = chat.getLatestContextSnapshot<RuntimeSnapshot>(run.id)!;
+    chat.saveContextSnapshot(run.id, { ...snapshot, pendingToolCall: { ...snapshot.pendingToolCall, args: { token: 'changed' } } });
+    expect(() => approvalCoordinator.prepareApprovalResume(approvalId, true)).toThrow('does not match');
+    expect(chat.getApprovalRecord(approvalId)?.status).toBe('pending');
+    chat.saveContextSnapshot(run.id, snapshot);
+    expect(approvalCoordinator.prepareApprovalResume(approvalId, true)).toMatchObject({ status: 'ready', pendingToolCall: { args } });
   });
 
   it('缺少待恢复快照时会将 run 标记为失败', () => {

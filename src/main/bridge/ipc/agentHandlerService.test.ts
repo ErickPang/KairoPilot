@@ -39,7 +39,7 @@ vi.mock('../../store/chat', () => ({
 
 vi.mock('../../services/taskSettingsService',()=>({requireTask:(id:string)=>({id}),settingsForTask:()=>({workflow:'direct'})}));
 vi.mock('../../services/workbenchConfigService',()=>({strictTaskModel:()=>({provider:'custom',model:'synthetic'})}));
-vi.mock('../../services/workbenchExecution',()=>({isTaskExecuting:()=>false,isWorkbenchBusy:()=>true,isWorkbenchShuttingDown:()=>false,withTaskExecution:async(_id:string,operation:()=>Promise<unknown>)=>operation()}));
+vi.mock('../../services/workbenchExecution',()=>({isTaskExecuting:()=>false,isTaskBusy:()=>true,isWorkbenchShuttingDown:()=>false,withTaskExecution:async(_id:string,operation:()=>Promise<unknown>)=>operation()}));
 vi.mock('../../core/agent/cancelSuspendedRun',()=>({cancelSuspendedRun:vi.fn()}));
 vi.mock('../../services/projectService', () => ({
   executionAgentForTask:(task:{id:string})=>({id:`task:${task.id}`,model:'fixture/model'}),
@@ -197,6 +197,11 @@ describe('agentHandlerService', () => {
       content: undefined,
       approvalId: undefined
     });
+  });
+
+  it('returns a budget pause as an accepted invocation', () => {
+    expect(mapRuntimeExecutionResult({status: 'paused', runId: 'limit', error: 'ITERATION_LIMIT_REACHED'}))
+      .toMatchObject({success: true, status: 'paused'});
   });
 
   it('user cancellation is an accepted operation, not a failed invocation', () => {

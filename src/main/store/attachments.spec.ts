@@ -17,6 +17,34 @@ afterEach(async () => {
 });
 
 describe('prepareChatAttachments', () => {
+  it('keeps previous uploads when the second file in a batch fails', async () => {
+    const workspace = await createTempRoot();
+    const source = path.join(workspace, 'source.txt');
+    await fs.writeFile(source, 'content');
+    const params = { workspace, sessionId: 's', files: [{ path: source }] };
+    const [previous] = await prepareChatAttachments(params);
+    await expect(prepareChatAttachments({ ...params, files: [...params.files, { path: source + '.missing' }] })).rejects.toThrow();
+    expect(await fs.readdir(path.dirname(previous.storedPath))).toEqual([path.basename(previous.storedPath)]);
+  });
+
+  it.each(['.kairopilot', '.kairopilot/uploads', '.kairopilot/uploads/s'])('rejects redirected %s', async segment => {
+    const workspace = await createTempRoot();
+    const other = await createTempRoot();
+    const link = path.join(workspace, segment);
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    await fs.symlink(other, link, 'junction');
+    const source = path.join(workspace, 'source.txt');
+    await fs.writeFile(source, 'content');
+    await expect(prepareChatAttachments({ workspace, sessionId: 's', files: [{ path: source }] })).rejects.toThrow('redirected');
+    expect(await fs.readdir(other)).toEqual([]);
+    if (segment === '.kairopilot/uploads') {
+      const kept = path.join(other, 'kept');
+      await fs.writeFile(kept, 'keep');
+      await expect(cleanupOldAttachmentFiles(workspace, () => false, -1)).rejects.toThrow('redirected');
+      expect(await fs.readFile(kept, 'utf8')).toBe('keep');
+    }
+  });
+
   it('only cleans expired uploads without a stored reference', async () => {
     const root = await createTempRoot();
     const directory = getSessionAttachmentUploadDir(root, 'fixture');

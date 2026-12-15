@@ -18,6 +18,10 @@ dist-ssr
 *.local
 release/*
 dist-electron
+# Local acceptance reports, screenshots and design drafts
+/output/
+/coverage/
+*.tsbuildinfo
 CodePilot/*
 demo.json
 .trae/*
@@ -34,10 +38,8 @@ demo.json
 name.md
 guihua.md
 ceshi.md
-.claude/*
 .qwen/*
 HARNESS_ANALYSIS.md
-AGENTS.md
 *.AGENTS.md
 # Keep scratch docs/workflows local; explicitly ship workbench documentation and verification.
 /docs/*

@@ -23,6 +23,7 @@ export function providerToModelConfig(providerKey: string, provider: ProviderCon
     apiKeyStored: Boolean(provider.apiKey),
     model: resolvedModel,
     availableModels: provider.model,
+    capabilities: provider.model.find(item=>item.id===resolvedModel)?.capabilities,
     contextWindowTokens: provider.model.find(item=>item.id===resolvedModel)?.contextWindowTokens
   };
 }

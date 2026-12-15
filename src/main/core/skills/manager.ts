@@ -1,7 +1,11 @@
+import { watchSkillDirectory } from './watchSkillDirectory'
+import { FALLBACK_STORE_SKILLS } from './fallbackSkills'
+import { buildSkillCatalogSnapshot, cloneSkillCatalogSnapshot, type SkillCatalogSnapshot } from './skillCatalog'
+export type { SkillCatalogEntrySnapshot, SkillCatalogSnapshot } from './skillCatalog'
 import { listPluginSkills } from '../plugins/pluginSkills'
 import { app } from 'electron'
 import { getKairoPilotDataRoot } from '../../services/dataRoot'
-import { existsSync, readFileSync, realpathSync, watch, type FSWatcher } from 'fs'
+import { existsSync, readFileSync, realpathSync } from 'fs'
 import fs from 'fs/promises'
 import path from 'path'
 import { createHash, randomUUID } from 'crypto'
@@ -78,144 +82,11 @@ interface SkillRollbackMetadata {
 
 const SKILL_ROLLBACK_FILE = '_kairopilot_rollback.json'
 
-export interface SkillCatalogEntrySnapshot {
-  id: string
-  summary: string
-}
-
-export interface SkillCatalogSnapshot {
-  fingerprint: string
-  fullSummary: string
-  entries: SkillCatalogEntrySnapshot[]
-}
-
-const AVAILABLE_SKILLS_MAX_CHARS = 3600
-const AVAILABLE_SKILL_ENTRY_MAX_CHARS = 180
-
 const DEFAULT_SKILL_MARKETPLACE_SOURCES: NormalizedSkillsRegistrySource[] = DEFAULT_SKILL_MARKETPLACE_PRESETS.map((preset) => ({
   type: preset.type,
   url: preset.url,
   name: preset.name
 }))
-
-const FALLBACK_STORE_SKILLS: SkillStoreEntry[] = [
-  {
-    id: 'research-brief',
-    name: 'Research Brief',
-    description: '将主题调研拆解为检索、归纳与输出三个阶段，适合市场分析与资料整理。',
-    version: '1.0.0',
-    author: 'KairoPilot',
-    icon: '🔎',
-    tags: ['research', 'analysis', 'brief'],
-    marketplace: 'KairoPilot Curated',
-    installedScopes: [],
-    source: {
-      type: 'inline',
-      content: `---
-name: research-brief
-description: 当用户需要围绕一个主题做市场调研、竞品调研或信息归纳时使用。
-metadata:
-  version: "1.0.0"
-  allowed-tools: ["WebSearch", "WebFetch", "Read", "SearchCodebase"]
----
-
-# Research Brief
-
-在开始执行前，先将用户问题拆分为目标、范围、时间窗口与输出形式。
-
-执行步骤：
-1. 使用 WebSearch 找到最新、最相关的来源。
-2. 对关键来源使用 WebFetch 获取正文。
-3. 输出结构化结论，包括背景、核心发现、风险与建议。
-4. 如果用户需要面向汇报的内容，整理成适合 PPT 的分点表达。`
-    }
-  },
-  {
-    id: 'issue-triage',
-    name: 'Issue Triage',
-    description: '用于排查缺陷、收敛根因并给出修复路径，适合日常 Bug 处理。',
-    version: '1.0.0',
-    author: 'KairoPilot',
-    icon: '🛠️',
-    tags: ['bugfix', 'triage', 'debug'],
-    marketplace: 'KairoPilot Curated',
-    installedScopes: [],
-    source: {
-      type: 'inline',
-      content: `---
-name: issue-triage
-description: 当用户反馈异常、报错、卡顿或行为不一致时使用。
-metadata:
-  version: "1.0.0"
-  allowed-tools: ["SearchCodebase", "Read", "Grep", "RunCommand", "GetDiagnostics"]
----
-
-# Issue Triage
-
-目标是快速定位问题并提供最小可行修复。
-
-执行步骤：
-1. 先收集异常现象、影响范围与重现条件。
-2. 使用 SearchCodebase 和 Grep 缩小到相关模块。
-3. 必要时读取诊断信息或执行验证命令。
-4. 输出根因、修复点、验证方式与潜在回归风险。`
-    }
-  },
-  {
-    id: 'release-checklist',
-    name: 'Release Checklist',
-    description: '用于功能上线前的验收与发布检查，适合版本提测和发布前巡检。',
-    version: '1.0.0',
-    author: 'KairoPilot',
-    icon: '🚀',
-    tags: ['release', 'qa', 'checklist'],
-    marketplace: 'KairoPilot Curated',
-    installedScopes: [],
-    source: {
-      type: 'inline',
-      content: `---
-name: release-checklist
-description: 当用户准备发布版本、提测或做上线检查时使用。
-metadata:
-  version: "1.0.0"
-  allowed-tools: ["Read", "SearchCodebase", "RunCommand", "GetDiagnostics"]
----
-
-# Release Checklist
-
-围绕代码质量、配置、安全性和发布风险做发布前检查。
-
-执行步骤：
-1. 明确本次发布范围与涉及模块。
-2. 检查关键配置、权限和环境差异。
-3. 运行项目已有的 lint、typecheck 或测试命令。
-4. 总结发布风险、回滚关注点与建议。`
-    }
-  }
-]
-
-function trimSkillCatalogText(value: string, maxChars: number) {
-  const normalized = value.replace(/\s+/g, ' ').trim()
-  if (normalized.length <= maxChars) {
-    return normalized
-  }
-  return `${normalized.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`
-}
-
-function deriveSkillInvocationMode(skill: Pick<SkillSummary, 'userInvocable' | 'modelInvocable'>) {
-  if (skill.modelInvocable === false) {
-    return skill.userInvocable === false ? 'hidden' : 'manual_only'
-  }
-  return skill.userInvocable === false ? 'hidden_auto' : 'auto'
-}
-
-function cloneSkillCatalogSnapshot(snapshot: SkillCatalogSnapshot): SkillCatalogSnapshot {
-  return {
-    fingerprint: snapshot.fingerprint,
-    fullSummary: snapshot.fullSummary,
-    entries: snapshot.entries.map((entry) => ({ ...entry }))
-  }
-}
 
 export class SkillsManager {
   private publicSkillsDir: string
@@ -231,7 +102,7 @@ export class SkillsManager {
   private agentSkillRevisions = new Map<string, number>()
   private skillCatalogCache = new Map<string, SkillCatalogSnapshot>()
   private skillFileIndex = new Map<string, string[]>()
-  private directoryWatchers = new Map<string, FSWatcher>()
+  private directoryWatchers = new Map<string, () => void>()
 
   constructor() {
     this.publicSkillsDir = path.join(getKairoPilotDataRoot(app.getPath('home')), 'skills')
@@ -245,8 +116,8 @@ export class SkillsManager {
   }
 
   dispose() {
-    for (const watcher of this.directoryWatchers.values()) {
-      watcher.close()
+    for (const stop of this.directoryWatchers.values()) {
+      stop()
     }
     this.directoryWatchers.clear()
   }
@@ -360,7 +231,7 @@ export class SkillsManager {
     }
 
     const skills = await this.listMergedSkills(agentId, options)
-    const snapshot = this.buildSkillCatalogSnapshot(skills)
+    const snapshot = buildSkillCatalogSnapshot(skills)
     this.skillCatalogCache.set(agentId, snapshot)
     return cloneSkillCatalogSnapshot(snapshot)
   }
@@ -874,106 +745,8 @@ export class SkillsManager {
       return
     }
 
-    // 防抖：避免 watcher 高频触发导致技能缓存反复清空
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null
-    const debouncedInvalidate = () => {
-      if (debounceTimer) {
-        clearTimeout(debounceTimer)
-      }
-      debounceTimer = setTimeout(() => {
-        onInvalidate()
-        debounceTimer = null
-      }, 500)
-    }
-
-    try {
-      const watcher = watch(targetPath, { recursive: true }, () => {
-        debouncedInvalidate()
-      })
-      watcher.on('error', () => {
-        watcher.close()
-        this.directoryWatchers.delete(targetPath)
-      })
-      this.directoryWatchers.set(targetPath, watcher)
-    } catch (error) {
-      const code = error instanceof Error && 'code' in error ? String((error as NodeJS.ErrnoException).code ?? '') : ''
-      if (code === 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM' || code === 'ERR_INVALID_ARG_VALUE') {
-        try {
-          const watcher = watch(targetPath, () => {
-            debouncedInvalidate()
-          })
-          watcher.on('error', () => {
-            watcher.close()
-            this.directoryWatchers.delete(targetPath)
-          })
-          this.directoryWatchers.set(targetPath, watcher)
-        } catch {
-          return
-        }
-      }
-    }
-  }
-
-  private buildSkillCatalogSnapshot(skills: SkillSummary[]): SkillCatalogSnapshot {
-    if (skills.length === 0) {
-      return {
-        fingerprint: 'empty',
-        fullSummary: 'No skills available.',
-        entries: []
-      }
-    }
-
-    const prioritizedSkills = skills
-      .slice()
-      .sort((left, right) => {
-        if (left.source !== right.source) {
-          return left.source === 'agent' ? -1 : 1
-        }
-        return left.id.localeCompare(right.id)
-      })
-
-    const entryRecords = prioritizedSkills.map((skill) => {
-      const summaryText = `${skill.description} ${skill.whenToUse}`.replace(/\s+/g, ' ').trim()
-      const trimmedDescription = summaryText.length > AVAILABLE_SKILL_ENTRY_MAX_CHARS
-        ? `${summaryText.slice(0, AVAILABLE_SKILL_ENTRY_MAX_CHARS - 1).trimEnd()}…`
-        : summaryText
-      const versionText = skill.version ? ` | version: ${skill.version}` : ''
-      const sourceText = ` | scope: ${skill.source}`
-      const invocationText = ` | invocation: ${deriveSkillInvocationMode(skill)}`
-      return {
-        id: skill.id,
-        summary: `- ${skill.id}: ${trimmedDescription}${versionText}${sourceText}${invocationText}`
-      }
-    })
-
-    const entries: string[] = []
-    for (const record of entryRecords) {
-      const entry = record.summary
-      const nextEntries = [...entries, entry]
-      const remainingCount = entryRecords.length - nextEntries.length
-      const suffix = remainingCount > 0 ? `\n- ${remainingCount} more skills omitted from this summary.` : ''
-      const candidate = `${nextEntries.join('\n')}${suffix}`
-      if (candidate.length > AVAILABLE_SKILLS_MAX_CHARS) {
-        if (entries.length === 0) {
-          return {
-            fingerprint: JSON.stringify(entryRecords.map((entryRecord) => entryRecord.summary)),
-            fullSummary: trimSkillCatalogText(entry, AVAILABLE_SKILLS_MAX_CHARS),
-            entries: entryRecords
-          }
-        }
-        break
-      }
-      entries.push(entry)
-    }
-
-    const omittedCount = entryRecords.length - entries.length
-    return {
-      fingerprint: JSON.stringify(entryRecords.map((entryRecord) => entryRecord.summary)),
-      fullSummary: omittedCount > 0
-        ? `${entries.join('\n')}\n- ${omittedCount} more skills omitted from this summary.`
-        : entries.join('\n'),
-      entries: entryRecords
-    }
+    const stop = watchSkillDirectory(targetPath, onInvalidate, () => this.directoryWatchers.delete(targetPath))
+    if (stop) this.directoryWatchers.set(targetPath, stop)
   }
 
   private async collectSkillFiles(skillDir: string, relativeSegments: string[] = []): Promise<string[]> {

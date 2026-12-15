@@ -53,6 +53,10 @@ async function expectHeartbeatStopped() {
 }
 
 describe('command lifecycle', () => {
+  it('preserves UTF-8 text split across process output chunks', async () => {
+    const script = "const data=Buffer.from('中文日志🙂');process.stdout.write(data.subarray(0,2));setTimeout(()=>process.stdout.write(data.subarray(2)),30)";
+    expect(await createExecuteCommandTool(root).execute({ command: process.execPath, args: ['-e', script] })).toMatchObject({ ok: true, data: { stdout: '中文日志🙂' } });
+  });
   it('preserves output and exit status for ordinary commands', async () => {
     const tool = createExecuteCommandTool(root);
     const result = await tool.execute({ command: process.execPath, args: ['-e', 'console.log("hello");console.error("failure");process.exit(7)'] }) as ToolExecutionResult;

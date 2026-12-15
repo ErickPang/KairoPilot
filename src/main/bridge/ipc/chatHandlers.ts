@@ -1,6 +1,7 @@
 import {getUsageOverview} from '../../services/usageOverviewService';
 import {z} from 'zod';
 import { registerTaskOrganizationHandlers } from './taskOrganizationHandlers';
+import { registerRuntimeExtensionHandlers } from './runtimeExtensionHandlers';
 import { ipcMain } from 'electron';
 import {
   clearActiveAgentSessions,
@@ -39,6 +40,7 @@ import { ipcFailure, ipcSuccess } from './ipcResult';
 
 function registerChatHandlers() {
   registerTaskOrganizationHandlers();
+  registerRuntimeExtensionHandlers();
   ipcMain.handle(KAIRO_INVOKE.usageOverview,(_,value)=>{const input=z.object({projectId:z.string().trim().min(1).max(200).optional()}).strict().parse(value||{});return getUsageOverview(input.projectId);});
   ipcMain.handle(KAIRO_INVOKE.chatListSessions, async () => {
     return listActiveAgentSessions();
@@ -47,7 +49,7 @@ function registerChatHandlers() {
   ipcMain.handle(KAIRO_INVOKE.chatCreateSession, async (_, title) => {
     const payload = parseIpcInput(CreateSessionInputSchema, title, 'session creation');
     return typeof payload === 'object'
-      ? createActiveAgentSession(payload.title || 'New Chat', payload.projectId)
+      ? createActiveAgentSession(payload.title || 'New Chat', payload.projectId, payload.reuseBlank)
       : createActiveAgentSession(payload || 'New Chat');
   });
 
@@ -76,7 +78,7 @@ function registerChatHandlers() {
     if (payload.success) {
       return getPendingApprovalForActiveAgentSession(payload.data);
     }
-    return getPendingApprovalForActiveAgentSession();
+    return sessionId === undefined ? getPendingApprovalForActiveAgentSession() : null;
   });
 
   ipcMain.handle(KAIRO_INVOKE.chatSetActiveSession, async (_, sessionId) => {

@@ -22,6 +22,16 @@ API Key 使用异步 safeStorage。`loadKairoPilotConfigFromDiskAsync` 在启动
 
 ## 代码与验收入口
 
+新增运行能力继续使用 schema 7。下一步输入复用 `task_message_queue` 的 JSON 数据，通过 `delivery=next_step`、`targetRunId` 与普通下一轮消息区分；`stepInputService` 在同一事务内记录接收、会话过程、完整历史与检查点。运行时在模型步和工具批次边界检查待投递输入，已开始的调用先收敛，未开始的调用按原有工具历史修复机制配对。规划与已确认计划不接受这一投递方式，停止后未消费消息需人工转为下一轮。
+
+`historyMemory.ts` 在旧历史需要退出上下文窗口时提供有界结构化摘录与稳定消息来源哈希，原始消息保持不变。`read_history` 只查询当前运行的非 system 历史，支持分页；它不会读取其他会话或当前指令文件，也不为历史陈述授予权限。本地摘录不产生额外模型请求。
+
+`processJobs.ts` 拥有进程内后台任务注册表、会话/Run 归属、输出游标、64 KiB 输出尾部及停止收敛。每会话最多 4 个在途任务，整个进程最多保留 100 个任务记录；完成记录在容量需要时淘汰。输出和进程不跨重启恢复。`execute_command` 与 `run_skill_script` 共用进程执行器；设置启用时经 `processIsolation.ts` 包装为 macOS Seatbelt 或 Linux bubblewrap 子进程，后端失败不降级。限制范围是文件写入，保留对读取、网络、可信本地 MCP 和脱离进程组程序的原有能力边界。正常退出等待后台进程停止，活动后台任务会阻止对应任务的配置、删除与项目撤权操作；终止失败保留进程停止句柄及保护状态，以便重试并阻止退出清理误报成功。
+
+`conversationForkService` 在事务中复制选定已完成前缀，去除附件引用和用量，不复制执行快照、审批和队列。继承轮次的 ID 使用 `fork:` 前缀，统计实际执行次数时排除它们；旧过程记录保持可读，但不能作为活动运行恢复。`fork-origin:<sessionId>`、`nav:pin:<sessionId>` 和 `nav:project-order` 使用既有 `app_state` 保存来源及导航偏好，不扩展表结构。删除任务/项目同时清理会话对应的来源与置顶偏好。
+
+应用层 `retryPolicy` 是 Agent 请求的唯一自动重试执行器，OpenAI SDK 的自动重试设为 0。归一化错误仅传递 HTTP 状态和 Retry-After，不复制响应头集合。重试受次数、等待上限和序列耗时预算约束；失败尝试与重试调度写入既有模型步骤元数据，不重复计算用量。
+
 插件分为三部分：`PluginPackageManager` 校验和保存声明式安装包，`ConnectionManager` 管理任务绑定的 MCP 生命周期，`PluginManager` 作为现有管理与工具发现接口的门面。安装包自身不运行代码；MCP 协议使用官方 SDK，工具动作仍进入已有工具网关。包内技能通过 `pluginSkills.ts` 索引，生命周期归属安装包。原 Worker/Node VM 执行器已移除，旧插件只保留阻止状态和原文件。
 
 连接绑定任务、包哈希、工作目录及权限指纹，工具目录须独立批准。停用、更新、任务设置/权限变更、项目撤权、删除任务及退出应用均撤销相关连接。连接、批准和可选 Bearer Token 不落盘，不在应用重启时自动恢复。`runtimeSupervisor.ts` 负责 stdio 进程归属、最小环境变量与终止；它不提供操作系统隔离。远程服务与可信本地程序的权限边界见[插件文档](plugins.md)。
@@ -33,8 +43,30 @@ API Key 使用异步 safeStorage。`loadKairoPilotConfigFromDiskAsync` 在启动
 - scripts/p0-electron-smoke.mjs：统一验收入口，支持默认原生验收、--ui-polish 和显式真实模型验收。
 - scripts/unified-workbench-entry.ts：新数据目录验收及重启验收，复用任务计划、记忆、委派、技能插件、授权、队列和 UI 测试。
 
-验证命令：npm run verify、npx vite build、npm run smoke:native。原生验收使用隔离目录和本地合成模型，不发送真实项目资料。真实模型验收需要显式选择，不默认调用。
+`npm run verify` 包含 Vite 生产构建，`npm run smoke:native` 单独运行原生验收。原生验收使用隔离目录和本地合成模型，不发送真实项目资料。真实模型验收需要显式选择，不默认调用。
 
 原生验收另包含真实 bootstrap 的启动失败、初始化期间退出和双 Electron 进程场景：第二进程退出后，第一进程的运行状态必须保持不变；第一进程正常退出时仍须完成草稿确认与运行回收。
 
 可用 `npm run smoke:native -- --bootstrap-only` 单独运行这些场景；其中正常退出对草稿写入添加延迟，确认请求重发不重复写入，且未发送输入在退出前真实保存。
+
+### 模型结束状态、截止时间与快照顺序
+
+OpenAI 兼容适配器将 `finish_reason` 传递给运行时。`length` 保存不含未完成工具调用的部分助手文字，并以 `MODEL_OUTPUT_TRUNCATED` 暂停；用户可明确继续原运行。`content_filter` 保留部分文字、记录实际结束原因并使运行失败，不自动重试。非流式与最终汇总使用相同判定。旧兼容端点未返回结束原因时沿用原有行为。
+
+`retryPolicy` 为整组主任务模型请求创建统一 AbortSignal，总预算默认 120 秒，首次响应等待默认 60 秒，非空文字或工具增量后的停顿上限默认 30 秒。总计时包含退避，不因进展而延长。达到任一期限即中止并终止本次重试序列，记录超时阶段。运行时拒绝超时后迟到的输出；即使适配器未响应中止信号，本地等待也会结束。远端服务是否继续计费取决于提供商。
+
+最新上下文快照在同一时间戳下按 SQLite `rowid DESC` 选择最后插入记录；按运行和按步骤查询均采用相同规则，无数据库结构变更。
+
+preload 仅暴露 `getPathForFile(File)` 调用 Electron `webUtils.getPathForFile`，附件准备继续通过原 IPC 校验会话、文件内容和大小。没有恢复 renderer 的 Node.js 访问能力。定向原生验收：`npm run smoke:native -- --product-reliability-only`。
+
+### 产品能力与资源边界
+
+模型能力声明保存在现有 ModelOption JSON 的 `capabilities`（images/tools），值为 unknown、supported、unsupported。IPC 严格校验、配置保存、运行时签名、主任务与辅助任务适配器均传递该信息。适配器协议能力和模型能力声明有不同含义，不把声明伪装为真实测试结果；图片能力未知或不支持时在派发前拒绝，明确不支持工具时拒绝携带工具的请求。
+
+`register_artifact` 及同名成果登记 IPC 检查运行归属、现有读取权限、真实文件路径和任务根目录约束，不允许符号链接逃逸。记录使用既有 task_artifacts JSON，source=registered，不生成验证记录；内置文件工具记录 source=file_tool。
+
+执行限制存入 app_state 的 execution:limits。withTaskExecution 在操作执行前检查全局槽位、活跃及暂停/待审批运行的目录冲突；内存目录租约为后台进程保留保护。目录以 realpath 规范化，并考虑父子目录重叠。取消操作不受容量限制，不会阻止用户释放任务。默认 4 个槽位，同目录写入串行；达到上限时拒绝本次派发并保留输入，不引入隐藏后台任务。
+
+storageMaintenance 使用真实 SQLite 查询预览已结束运行的旧重复快照，保留 run/step 最新记录，并排除 pending 审批。确认令牌绑定候选 id 和大小，清理事务内重新验证并只删除该候选集合。操作要求工作台空闲，不执行 VACUUM，不更改数据库 schema，不清理会话和审计。
+
+附件读取状态由 attachmentReadiness 计算。PDF/DOCX/XLSX 需要用户自行集成文档技能，文件保持原始上传副本；目前只提供未解析状态与工具提示，无新解析依赖或内置文档技能。

@@ -452,6 +452,9 @@ export const ModelEditor = memo(function ModelEditor({
             <p className="form-help">{t('config.contextLimitsHelp')}</p>
             {selectedModelIds.map(id=><label key={id}>{id}<input className="form-control" type="number" min={4096} max={2000000} step={1} placeholder="65536" value={editingModel.availableModels?.find(item=>item.id===id)?.contextWindowTokens??''} onChange={event=>setEditingModel({...editingModel,availableModels:selectedModelIds.map(modelId=>({...editingModel.availableModels?.find(item=>item.id===modelId),id:modelId,name:modelId,...(modelId===id?{contextWindowTokens:event.target.value?Number(event.target.value):undefined}:{})}))})}/></label>)}
           </details>
+          <details className="form-group"><summary>{t('product.modelCapabilities')}</summary><p className="form-help">{t('product.modelCapabilitiesHelp')}</p>
+          {selectedModelIds.map(id=><div key={id}><strong>{id}</strong>{(['images','tools'] as const).map(kind=><label key={kind}>{t(`product.capability.${kind}`)}<select className="form-control" value={editingModel.availableModels?.find(item=>item.id===id)?.capabilities?.[kind]||'unknown'} onChange={event=>setEditingModel({...editingModel,availableModels:selectedModelIds.map(modelId=>{const existing=editingModel.availableModels?.find(item=>item.id===modelId);return {...existing,id:modelId,name:existing?.name||modelId,...(modelId===id?{capabilities:{images:'unknown',tools:'unknown',...existing?.capabilities,[kind]:event.target.value as 'unknown'|'supported'|'unsupported'}}:{})};})})}>{(['unknown','supported','unsupported'] as const).map(state=><option key={state} value={state}>{t(`product.capability.${state}`)}</option>)}</select></label>)}</div>)}
+          </details>
           </div>
 
           {editingModel.provider === 'ollama' && (

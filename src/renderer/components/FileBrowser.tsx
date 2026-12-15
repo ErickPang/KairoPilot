@@ -64,32 +64,6 @@ function updateTreeNode(node: TreeNode, targetPath: string, updater: (current: T
   };
 }
 
-function filterTree(node: TreeNode, query: string): TreeNode | null {
-  if (!query) {
-    return node;
-  }
-
-  const normalizedName = node.name.toLowerCase();
-  const ownMatch = normalizedName.includes(query);
-  if (!node.isDirectory) {
-    return ownMatch ? node : null;
-  }
-
-  const filteredChildren = (node.children ?? [])
-    .map((child) => filterTree(child, query))
-    .filter((child): child is TreeNode => Boolean(child));
-
-  if (ownMatch || filteredChildren.length > 0) {
-    return {
-      ...node,
-      expanded: true,
-      children: filteredChildren
-    };
-  }
-
-  return null;
-}
-
 function countVisibleFiles(node: TreeNode | null): number {
   if (!node) {
     return 0;
@@ -180,6 +154,13 @@ function TreeNodeItem({
   );
 }
 
+interface FileSearchResult {
+  matches: FileEntry[];
+  scanTruncated: boolean;
+  resultsTruncated: boolean;
+  unreadableDirectories: number;
+}
+
 export function FileBrowser({
   rootPath,
   onFileSelect,
@@ -197,6 +178,29 @@ export function FileBrowser({
   const [loadingRoot, setLoadingRoot] = useState(false);
   const [loadingPaths, setLoadingPaths] = useState<Set<string>>(new Set());
   const requestVersion = useRef(0);
+  const [searchRefresh, setSearchRefresh] = useState(0);
+  const [searchState, setSearchState] = useState<{ key: string; data?: FileSearchResult; error?: string }>();
+  const normalizedQuery = query.trim();
+  const searchKey = JSON.stringify([rootPath, normalizedQuery, searchRefresh]);
+  const search = searchState?.key === searchKey ? searchState : undefined;
+  const isSearching = Boolean(normalizedQuery && !search?.data && !search?.error);
+
+  useEffect(() => {
+    if (!normalizedQuery || !rootPath) return;
+    let current = true;
+    const requestId = crypto.randomUUID();
+    const timer = window.setTimeout(() => {
+      void window.kairo.invoke(KAIRO_INVOKE.systemSearchFiles, { requestId, rootPath, query: normalizedQuery })
+        .then(data => { if (current) setSearchState({ key: searchKey, data: data as FileSearchResult }); })
+        .catch(reason => { if (current) setSearchState({ key: searchKey, error: String(reason) }); });
+    }, 180);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+      void window.kairo.invoke(KAIRO_INVOKE.systemCancelFileSearch, requestId).catch(() => undefined);
+    };
+  }, [normalizedQuery, rootPath, searchKey]);
+
 
   const loadRoot = useCallback(async () => {
     const version = ++requestVersion.current;
@@ -272,15 +276,7 @@ export function FileBrowser({
     [onFileSelect]
   );
 
-  const filteredRoot = useMemo(() => {
-    const normalizedQuery = query.trim().toLowerCase();
-    if (!root || !normalizedQuery) {
-      return root;
-    }
-    return filterTree(root, normalizedQuery);
-  }, [query, root]);
-
-  const visibleFileCount = useMemo(() => countVisibleFiles(filteredRoot), [filteredRoot]);
+  const visibleFileCount = normalizedQuery ? search?.data?.matches.length || 0 : countVisibleFiles(root);
   const rootName = useMemo(() => rootPath.split(/[/\\]/).pop() || rootPath, [rootPath]);
 
   if (error) {
@@ -307,7 +303,7 @@ export function FileBrowser({
         <button
           type="button"
           className="file-browser-action"
-          onClick={() => void loadRoot()}
+          onClick={() => { void loadRoot(); setSearchRefresh(value => value + 1); }}
           title={t('fileBrowser.refresh')}
         >
           <IconRefresh size={14} />
@@ -322,6 +318,7 @@ export function FileBrowser({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t('fileBrowser.searchPlaceholder')}
+            maxLength={200}
           />
           {query && (
             <button
@@ -337,10 +334,21 @@ export function FileBrowser({
         <div className="file-browser-summary">{visibleFileCount} {t('fileBrowser.resultsSuffix')}</div>
       </div>
       <div className="file-browser-tree">
+        {normalizedQuery ? <>
+          {isSearching && <div className="file-browser-empty-state" role="status">{t('fileBrowser.searching')}</div>}
+          {search?.error && <div className="file-browser-error" role="alert">{search.error}</div>}
+          {search?.data && <>
+            {(search.data.scanTruncated || search.data.resultsTruncated || search.data.unreadableDirectories > 0) &&
+              <div className="file-browser-empty-state" role="status">{t('fileBrowser.searchIncomplete')}</div>}
+            {search.data.matches.map(file => <TreeNodeItem key={file.path} node={toTreeNode(file)} depth={0}
+              selectedPath={selectedPath} loadingPaths={loadingPaths} onToggle={handleToggle} onSelect={handleSelect} onReference={onReference}/>)}
+            {!search.data.matches.length && <div className="file-browser-empty-state">{t('fileBrowser.noMatches')}</div>}
+          </>}
+        </> : <>
         {loadingRoot && <div className="file-browser-empty-state">{t('fileBrowser.loading')}</div>}
-        {!loadingRoot && filteredRoot && (
+        {!loadingRoot && root && (
           <TreeNodeItem
-            node={filteredRoot}
+            node={root}
             depth={0}
             selectedPath={selectedPath}
             loadingPaths={loadingPaths}
@@ -349,7 +357,8 @@ export function FileBrowser({
             onReference={onReference}
           />
         )}
-        {!loadingRoot && !filteredRoot && <div className="file-browser-empty-state">{t('fileBrowser.noMatches')}</div>}
+        {!loadingRoot && !root && <div className="file-browser-empty-state">{t('fileBrowser.noMatches')}</div>}
+        </>}
       </div>
     </div>
   );

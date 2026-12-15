@@ -22,7 +22,7 @@ describe('llm provider registry', () => {
       toolCalling: true,
       modelListing: true,
       structuredOutput: false,
-      multimodalInput: true,
+      multimodalInput: false,
       protocol: 'openai-compatible'
     });
     expect(providerRegistry.describe({
@@ -164,6 +164,19 @@ describe('llm provider registry', () => {
     await expect(provider.complete({
       messages: [{ role: 'user', content: 'hi' }]
     })).rejects.toThrow(/openrouter.*chat failed/);
+  });
+
+  it.each(['stop', 'tool_calls', 'length', 'content_filter'])('retains the provider finish reason through streaming (%s)', async finishReason => {
+    const provider = createLLMProvider({ provider: 'custom', apiKey: 'synthetic', baseUrl: 'https://fixture.invalid/v1', model: 'fixture' });
+    const internal = provider as unknown as { client: { chat: { completions: { create: ReturnType<typeof vi.fn> } } } };
+    internal.client.chat.completions.create = vi.fn().mockResolvedValue((async function* () {
+      yield { choices: [{ delta: { content: 'partial' }, finish_reason: null }] };
+      yield { choices: [{ delta: {}, finish_reason: finishReason }] };
+      yield { choices: [], usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 } };
+    })());
+    const events = vi.fn();
+    await provider.stream!({ messages: [{ role: 'user', content: 'fixture' }] }, events);
+    expect(events).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'completed', finishReason }));
   });
 
   it('streaming 请求显式要求返回 usage，保证 token 统计可用', async () => {

@@ -1,3 +1,4 @@
+import {captureNativePage} from './native-capture';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { BrowserWindow } from 'electron';
@@ -56,7 +57,7 @@ async function verifySlashSkillFlow(
       && box.top>=top-3 && box.bottom<=anchor.top+1 && box.left>=0 && box.right<=innerWidth+1;
   })()`;
   assert(await wait(layoutFits), 'slash: full catalog uses five rows when space permits and fits the available viewport');
-  fs.writeFileSync(path.join(output, 'skills-slash-all.png'), (await window.webContents.capturePage()).toPNG());
+  fs.writeFileSync(path.join(output, 'skills-slash-all.png'), (await captureNativePage(window)).toPNG());
   const originalContentSize = window.getContentSize();
   {
     window.setContentSize(980, 650);
@@ -68,9 +69,9 @@ async function verifySlashSkillFlow(
       assert(await wait(`document.querySelector('[data-skill-choice="picker-demo-${index+1}"]')?.getAttribute('aria-selected')==='true'`), `slash: short-window Down selects skill ${index+2}`);
     }
     assert(await wait(`(()=>{const list=document.querySelector('.skill-completion-options');const active=list.querySelector('[aria-selected="true"]');const box=list.getBoundingClientRect(),row=active.getBoundingClientRect();return active.dataset.skillChoice==='picker-demo-6' && list.scrollTop>0 && row.top>=box.top-1 && row.bottom<=box.bottom+1;})()`), 'slash: last skill scrolls fully into view in a short window');
-    fs.writeFileSync(path.join(output, 'skills-slash-short.png'), (await window.webContents.capturePage()).toPNG());
+    fs.writeFileSync(path.join(output, 'skills-slash-short.png'), (await captureNativePage(window)).toPNG());
   }
-  window.setContentSize(...originalContentSize);
+  window.setContentSize(originalContentSize[0], originalContentSize[1]);
   await type('/');
   assert(await wait(layoutFits), 'slash: restoring window size recomputes the catalog viewport');
   await type('/picker-demo');
@@ -83,7 +84,8 @@ async function verifySlashSkillFlow(
   assert(await wait(`(()=>{const list=document.querySelector('.skill-completion-options');const active=list.querySelector('[aria-selected="true"]');const box=list.getBoundingClientRect(),row=active.getBoundingClientRect();return active.dataset.skillChoice==='picker-demo-5' && list.scrollTop>0 && row.top>=box.top && row.bottom<=box.bottom+1;})()`), 'slash: Down reveals the sixth skill within the menu');
   for(let index=0;index<6;index++){
     await key('ArrowUp');
-    await wait(`document.querySelector('[data-skill-choice="picker-demo-${(4-index+7)%7}"]')?.getAttribute('aria-selected')==='true'`);
+    const expected = (4 - index + 7) % 7;
+    assert(await wait(`document.querySelector('[data-skill-choice="picker-demo-${expected}"]')?.getAttribute('aria-selected')==='true'`), `slash: consecutive Up selects skill ${expected + 1}`);
   }
   assert(await wait(`document.querySelector('[data-skill-choice="picker-demo-6"]')?.getAttribute('aria-selected')==='true'`), 'slash: Up wraps to the last skill');
   await key('ArrowDown');
@@ -99,27 +101,24 @@ async function verifySlashSkillFlow(
   await key('Enter');
   assert(await wait(`document.querySelector('[data-selected-skill="b2-workflow"]') && document.querySelector('.input-textarea').value==='' && !document.querySelector('[data-skill-completion]')`), 'slash: Enter creates an independent token without sending');
   assert(await js(`(()=>{const token=document.querySelector('[data-selected-skill]');return token.querySelector('svg') && !token.textContent.includes('/') && getComputedStyle(token).color!==getComputedStyle(document.querySelector('.input-textarea')).color;})()`), 'slash: selected skill has an icon, display name and distinct color');
-  window.webContents.debugger.attach('1.3');
-  try {
-    await window.webContents.debugger.sendCommand('Input.imeSetComposition', {text:'zhong', selectionStart:5, selectionEnd:5});
-    assert(await wait(`document.querySelector('.input-textarea').value==='zhong'`), 'IME: selected skill permits an active pinyin composition');
-    await key('Enter');
-    await new Promise(resolve=>setTimeout(resolve,100));
-    assert(await js(`document.querySelector('.input-textarea').value==='zhong' && !document.querySelector('[data-run-summary]')`), 'IME: unmarked confirmation Enter cannot submit an active composition');
-    await window.webContents.debugger.sendCommand('Input.insertText', {text:'中文'});
-    assert(await wait(`document.querySelector('.input-textarea').value==='中文' && document.querySelector('[data-selected-skill="b2-workflow"]')`), 'IME: committing Chinese preserves the skill token');
-    await window.webContents.debugger.sendCommand('Input.imeSetComposition', {text:'shuru', selectionStart:5, selectionEnd:5});
-    await window.webContents.debugger.sendCommand('Input.insertText', {text:'输入'});
-    assert(await wait(`document.querySelector('.input-textarea').value==='中文输入'`), 'IME: consecutive Chinese compositions append without reverting to pinyin');
-    await window.webContents.debugger.sendCommand('Input.imeSetComposition', {text:'linshi', selectionStart:6, selectionEnd:6});
-    await window.webContents.debugger.sendCommand('Input.imeSetComposition', {text:'', selectionStart:0, selectionEnd:0});
-    assert(await wait(`document.querySelector('.input-textarea').value==='中文输入'`), 'IME: cancelling a composition retains committed Chinese');
-  } finally { window.webContents.debugger.detach(); }
+  await window.webContents.debugger.sendCommand('Input.imeSetComposition', {text:'zhong', selectionStart:5, selectionEnd:5});
+  assert(await wait(`document.querySelector('.input-textarea').value==='zhong'`), 'IME: selected skill permits an active pinyin composition');
+  await key('Enter');
+  await new Promise(resolve=>setTimeout(resolve,100));
+  assert(await js(`document.querySelector('.input-textarea').value==='zhong' && !document.querySelector('[data-run-summary]')`), 'IME: unmarked confirmation Enter cannot submit an active composition');
+  await window.webContents.debugger.sendCommand('Input.insertText', {text:'中文'});
+  assert(await wait(`document.querySelector('.input-textarea').value==='中文' && document.querySelector('[data-selected-skill="b2-workflow"]')`), 'IME: committing Chinese preserves the skill token');
+  await window.webContents.debugger.sendCommand('Input.imeSetComposition', {text:'shuru', selectionStart:5, selectionEnd:5});
+  await window.webContents.debugger.sendCommand('Input.insertText', {text:'输入'});
+  assert(await wait(`document.querySelector('.input-textarea').value==='中文输入'`), 'IME: consecutive Chinese compositions append without reverting to pinyin');
+  await window.webContents.debugger.sendCommand('Input.imeSetComposition', {text:'linshi', selectionStart:6, selectionEnd:6});
+  await window.webContents.debugger.sendCommand('Input.imeSetComposition', {text:'', selectionStart:0, selectionEnd:0});
+  assert(await wait(`document.querySelector('.input-textarea').value==='中文输入'`), 'IME: cancelling a composition retains committed Chinese');
   assert(await wait(`document.querySelector('.chat-interface[data-save-state="saved"]')`), 'IME: composed Chinese draft finishes saving');
   assert((await invoke<TaskDraft>(C.chatGetDraft,task.id)).input==='/b2-workflow 中文输入', 'IME: draft retains both explicit skill and committed Chinese');
   await typeBody('继续输入正文');
   assert(await wait(`document.querySelector('[data-selected-skill="b2-workflow"]') && document.querySelector('.input-textarea').value==='继续输入正文'`), 'slash: typing the request preserves the selected skill');
-  fs.writeFileSync(path.join(output, 'skills-selected-token.png'), (await window.webContents.capturePage()).toPNG());
+  fs.writeFileSync(path.join(output, 'skills-selected-token.png'), (await captureNativePage(window)).toPNG());
   await js(`document.querySelector('[data-selected-skill] button').click()`);
   assert(await wait(`!document.querySelector('[data-selected-skill]') && document.querySelector('.input-textarea').value==='继续输入正文'`), 'slash: remove button preserves the request text');
   await type('/资料');
@@ -146,7 +145,7 @@ async function verifySlashSkillFlow(
   await type('/b2-man');
   await wait(`document.querySelector('[data-skill-choice="b2-manual"]')`);
   assert(await wait(`(()=>{const r=document.querySelector('[data-skill-completion]').getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.top>=0;})()`), 'slash: popup fits the narrower window');
-  fs.writeFileSync(path.join(output, 'skills-slash-filtered.png'), (await window.webContents.capturePage()).toPNG());
+  fs.writeFileSync(path.join(output, 'skills-slash-filtered.png'), (await captureNativePage(window)).toPNG());
   window.setSize(width, height);
   await type('/b2-work');
   await wait(`document.querySelector('[data-skill-choice="b2-workflow"]')`);
@@ -184,7 +183,7 @@ async function verifySlashSkillFlow(
     await js(`document.documentElement.dataset.theme=${JSON.stringify(theme)};${sentSkill}.scrollIntoView({block:'center'})`);
     assert(await js(`(()=>{const token=${sentSkill};const body=document.querySelector('.message-skill-text');return getComputedStyle(token).color!==getComputedStyle(body).color && document.documentElement.scrollWidth<=innerWidth+1;})()`), `slash: sent token stays distinct without overflow in ${theme}`);
     await new Promise(resolve=>setTimeout(resolve,200));
-    fs.writeFileSync(path.join(output, `skills-sent-${theme}.png`), (await window.webContents.capturePage()).toPNG());
+    fs.writeFileSync(path.join(output, `skills-sent-${theme}.png`), (await captureNativePage(window)).toPNG());
   }
   window.setSize(width, height);
   await js(`document.documentElement.dataset.theme='light'`);
@@ -192,7 +191,11 @@ async function verifySlashSkillFlow(
 
 export async function verifySlashSkills(...args: Parameters<typeof verifySlashSkillFlow>) {
   const [window, , output] = args;
+  const debuggerSession = window.webContents.debugger;
+  debuggerSession.attach('1.3');
   try {
+    // Keep the fixture focused across native window resizes without stealing desktop focus.
+    await debuggerSession.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
     await verifySlashSkillFlow(...args);
   } catch (error) {
     try {
@@ -202,6 +205,8 @@ export async function verifySlashSkills(...args: Parameters<typeof verifySlashSk
         const rows=Array.from(list?.querySelectorAll('[role="option"]')||[]);
         return {viewport:{width:innerWidth,height:innerHeight,scale:devicePixelRatio},screen:{width:screen.width,height:screen.height},
           query:document.querySelector('.input-textarea')?.value,
+          focusedWindow:document.hasFocus(),
+          expanded:document.querySelector('.input-textarea')?.getAttribute('aria-expanded'),
           focus:document.activeElement?.className,
           caret:document.querySelector('.input-textarea')?.selectionStart,
           inputDisabled:document.querySelector('.input-textarea')?.disabled,
@@ -214,8 +219,10 @@ export async function verifySlashSkills(...args: Parameters<typeof verifySlashSk
       const diagnostic = { error: error instanceof Error ? error.message : String(error), window: window.getBounds(), measurements };
       fs.writeFileSync(path.join(output, 'skills-slash-error.json'), JSON.stringify(diagnostic, null, 2));
       console.error('Slash skill diagnostics:', JSON.stringify(diagnostic));
-      fs.writeFileSync(path.join(output, 'skills-slash-error.png'), (await window.webContents.capturePage()).toPNG());
+      fs.writeFileSync(path.join(output, 'skills-slash-error.png'), (await captureNativePage(window)).toPNG());
     } catch (diagnosticError) { console.error('Could not capture slash skill diagnostics:', diagnosticError); }
     throw error;
+  } finally {
+    if (debuggerSession.isAttached()) debuggerSession.detach();
   }
 }

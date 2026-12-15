@@ -1,3 +1,5 @@
+import { createApprovalStore } from './chatApprovals';
+import { queryTokenUsage } from './chatMonitoring';
 import {readKairoPilotConfig} from './configRepository';
 import {recoverTaskQueue} from './taskQueue';
 import { ChatMessage } from '../core/llm/types';
@@ -13,16 +15,13 @@ import {
   mapMessageRowToChatMessage,
   serializeJson
 } from './chatMessageUtils';
-import { buildAgentStats, mapMonitoringRows } from './chatAnalyticsUtils';
+import { queryAgentStats } from './chatAnalyticsUtils';
 import {
   deleteSessionAttachmentFiles,
   getAttachmentById
 } from './attachments';
 import {
-  buildMonitoringWhereClause,
-  buildTokenMetricFacets,
   getSharedMessagePrefixLength,
-  mapApprovalRowToRecord,
   mapContextSummaryRow,
   mapRunRowToSummary,
   mapRunStepRow,
@@ -34,7 +33,6 @@ import {
 } from './chatStoreUtils';
 import type {
   AgentStats,
-  ApprovalRecord,
   ChatAttachment,
   MonitoringTokenQuery,
   MonitoringTokenQueryResult,
@@ -178,7 +176,8 @@ export function getSessionAttachmentById(attachmentId: string, sessionId?: strin
 }
 
 export function registerPreparedAttachments(sessionId: string, attachments: ChatAttachment[]) {
-  insertMessageAttachments(getDb(), sessionId, null, attachments);
+  const db = getDb();
+  db.transaction(() => insertMessageAttachments(db, sessionId, null, attachments))();
 }
 
 function getSessionAgentId(sessionId: string): string | null {
@@ -370,6 +369,7 @@ export function deleteSession(sessionId: string) {
 
     // Cascade delete handles messages, but we need to check active session
     db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
+    db.prepare('DELETE FROM app_state WHERE key IN (?,?)').run(`nav:pin:${sessionId}`, `fork-origin:${sessionId}`);
     
     const activeRow = db.prepare('SELECT value FROM app_state WHERE key = ?').get(stateKey) as { value: string } | undefined;
     if (activeRow && activeRow.value === sessionId) {
@@ -387,32 +387,7 @@ export function deleteSession(sessionId: string) {
 }
 
 export function getAgentStats(): AgentStats[] {
-  const db = getDb();
-  const sessions = db.prepare('SELECT id, agent_id FROM sessions').all() as {id: string, agent_id: string}[];
-  const messages = db.prepare('SELECT session_id, role, content, usage, tool_calls FROM messages').all() as {
-    session_id: string,
-    role: ChatMessage['role'],
-    content: string,
-    usage: string | null,
-    tool_calls: string | null
-  }[];
-  const runs = db.prepare('SELECT id, agent_id, status FROM runs').all() as {id: string, agent_id: string, status: RunStatus}[];
-  const approvals = db.prepare('SELECT run_id, status FROM approval_records').all() as {run_id: string, status: ApprovalRecord['status']}[];
-  const toolCalls = db.prepare('SELECT run_id, status FROM tool_call_records').all() as {
-    run_id: string,
-    status: ToolCallRecord['status']
-  }[];
-  const stats=buildAgentStats({
-    defaultAgentId: DEFAULT_AGENT_ID,
-    sessions,
-    messages,
-    runs,
-    approvals,
-    toolCalls
-  });
-  const auxiliary=db.prepare('SELECT sessions.agent_id,auxiliary_usage.usage FROM auxiliary_usage JOIN sessions ON sessions.id=auxiliary_usage.session_id').all() as {agent_id:string;usage:string}[];
-  for(const row of auxiliary){const stat=stats.find(item=>item.agentId===row.agent_id);if(!stat)continue;const usage=JSON.parse(row.usage);stat.promptTokens+=usage.prompt_tokens;stat.completionTokens+=usage.completion_tokens;stat.totalTokens+=usage.total_tokens;}
-  return stats;
+  return queryAgentStats(getDb(), DEFAULT_AGENT_ID);
 }
 
 function getNextRunStepIndex(database: Database.Database, runId: string) {
@@ -626,11 +601,12 @@ export function createRunStep(
   const now = Date.now();
   const id = uuidv4();
   const stepIndex = getNextRunStepIndex(database, runId);
-  database.prepare(`
+  const written = database.prepare(`
     INSERT INTO run_steps (
       id, run_id, step_index, type, status, title, input, output, error, metadata, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
+    RETURNING *
+  `).get(
     id,
     runId,
     stepIndex,
@@ -643,9 +619,9 @@ export function createRunStep(
     serializeJson(options.metadata),
     now,
     now
-  );
-  updateRun(runId, {});
-  return getRunSteps(runId).find((step) => step.id === id)!;
+  ) as Parameters<typeof mapRunStepRow>[0];
+  touchRunActivity(runId, now);
+  return mapRunStepRow(written);
 }
 
 export function updateRunStep(
@@ -660,65 +636,27 @@ export function updateRunStep(
   }>
 ) {
   const database = getDb();
-  const current = database.prepare(`
-    SELECT
-      id,
-      run_id,
-      step_index,
-      type,
-      status,
-      title,
-      input,
-      output,
-      error,
-      metadata,
-      created_at,
-      updated_at
-    FROM run_steps
-    WHERE id = ?
-  `).get(stepId) as {
-    id: string;
-    run_id: string;
-    step_index: number;
-    type: RunStepType;
-    status: RunStepStatus;
-    title: string;
-    input: string | null;
-    output: string | null;
-    error: string | null;
-    metadata: string | null;
-    created_at: number;
-    updated_at: number;
-  } | undefined;
-
-  if (!current) {
-    return null;
-  }
-
-  database.prepare(`
-    UPDATE run_steps
-    SET
-      status = ?,
-      title = ?,
-      input = ?,
-      output = ?,
-      error = ?,
-      metadata = ?,
+  const written = database.prepare(`
+    UPDATE run_steps SET
+      status = COALESCE(?, status),
+      title = COALESCE(?, title),
+      input = CASE WHEN ? THEN ? ELSE input END,
+      output = CASE WHEN ? THEN ? ELSE output END,
+      error = CASE WHEN ? THEN ? ELSE error END,
+      metadata = CASE WHEN ? THEN ? ELSE metadata END,
       updated_at = ?
-    WHERE id = ?
-  `).run(
-    patch.status ?? current.status,
-    patch.title ?? current.title,
-    patch.input === undefined ? current.input : serializeJson(patch.input),
-    patch.output === undefined ? current.output : serializeJson(patch.output),
-    patch.error === undefined ? current.error : patch.error,
-    patch.metadata === undefined ? current.metadata : serializeJson(patch.metadata),
-    Date.now(),
-    stepId
-  );
-
-  updateRun(current.run_id, {});
-  return getRunSteps(current.run_id).find((step) => step.id === stepId) || null;
+    WHERE id = ? RETURNING *
+  `).get(
+    patch.status ?? null, patch.title ?? null,
+    Number(patch.input !== undefined), serializeJson(patch.input),
+    Number(patch.output !== undefined), serializeJson(patch.output),
+    Number(patch.error !== undefined), patch.error ?? null,
+    Number(patch.metadata !== undefined), serializeJson(patch.metadata),
+    Date.now(), stepId
+  ) as Parameters<typeof mapRunStepRow>[0] | undefined;
+  if (!written) return null;
+  touchRunActivity(written.run_id, written.updated_at);
+  return mapRunStepRow(written);
 }
 
 export function getRunSteps(runId: string): RunStep[] {
@@ -853,178 +791,6 @@ export function getToolCallRecords(runId: string): ToolCallRecord[] {
   return rows.map(mapToolCallRecordRow);
 }
 
-export function createApprovalRecord(args: {
-  runId: string;
-  stepId?: string;
-  sessionId?: string;
-  toolName: string;
-  toolArgs: Record<string, unknown>;
-  metadata?: Record<string, unknown>;
-}): ApprovalRecord {
-  const database = getDb();
-  const now = Date.now();
-  const id = uuidv4();
-  database.prepare(`
-    INSERT INTO approval_records (
-      id, run_id, step_id, session_id, tool_name, args, status, metadata, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    id,
-    args.runId,
-    args.stepId || null,
-    args.sessionId || null,
-    args.toolName,
-    serializeJson(args.toolArgs) || '{}',
-    'pending',
-    serializeJson(args.metadata),
-    now,
-    now
-  );
-  touchRunActivity(args.runId, now);
-  return getApprovalRecord(id)!;
-}
-
-export function getApprovalRecord(approvalId: string): ApprovalRecord | null {
-  const database = getDb();
-  const row = database.prepare(`
-    SELECT
-      id,
-      run_id,
-      step_id,
-      session_id,
-      tool_name,
-      args,
-      status,
-      metadata,
-      created_at,
-      updated_at,
-      resolved_at
-    FROM approval_records
-    WHERE id = ?
-  `).get(approvalId) as {
-    id: string;
-    run_id: string;
-    step_id: string | null;
-    session_id: string | null;
-    tool_name: string;
-    args: string;
-    status: 'pending' | 'approved' | 'denied' | 'invalidated';
-    metadata: string | null;
-    created_at: number;
-    updated_at: number;
-    resolved_at: number | null;
-  } | undefined;
-
-  return row ? mapApprovalRowToRecord(row) : null;
-}
-
-export function resolveApprovalRecord(approvalId: string, approved: boolean) {
-  const database = getDb();
-  const now = Date.now();
-  const runRow = database.prepare('SELECT run_id FROM approval_records WHERE id = ?').get(approvalId) as { run_id: string } | undefined;
-  database.prepare(`
-    UPDATE approval_records
-    SET status = ?, updated_at = ?, resolved_at = ?
-    WHERE id = ?
-  `).run(approved ? 'approved' : 'denied', now, now, approvalId);
-  if (runRow?.run_id) {
-    touchRunActivity(runRow.run_id, now);
-  }
-  return getApprovalRecord(approvalId);
-}
-
-export function getPendingApproval(sessionId?: string): ApprovalRecord | null {
-  const database = getDb();
-  const row = sessionId
-    ? database.prepare(`
-        SELECT
-          id,
-          run_id,
-          step_id,
-          session_id,
-          tool_name,
-          args,
-          status,
-          metadata,
-          created_at,
-          updated_at,
-          resolved_at
-        FROM approval_records
-        WHERE session_id = ? AND status = 'pending'
-        ORDER BY updated_at DESC, created_at DESC, rowid DESC
-        LIMIT 1
-      `).get(sessionId)
-    : database.prepare(`
-        SELECT
-          id,
-          run_id,
-          step_id,
-          session_id,
-          tool_name,
-          args,
-          status,
-          metadata,
-          created_at,
-          updated_at,
-          resolved_at
-        FROM approval_records
-        WHERE status = 'pending'
-        ORDER BY updated_at DESC, created_at DESC, rowid DESC
-        LIMIT 1
-      `).get();
-
-  return row
-    ? mapApprovalRowToRecord(row as {
-        id: string;
-        run_id: string;
-        step_id: string | null;
-        session_id: string | null;
-        tool_name: string;
-        args: string;
-        status: 'pending' | 'approved' | 'denied' | 'invalidated';
-        metadata: string | null;
-        created_at: number;
-        updated_at: number;
-        resolved_at: number | null;
-      })
-    : null;
-}
-
-export function getApprovalRecords(runId: string): ApprovalRecord[] {
-  const database = getDb();
-  const rows = database.prepare(`
-    SELECT
-      id,
-      run_id,
-      step_id,
-      session_id,
-      tool_name,
-      args,
-      status,
-      metadata,
-      created_at,
-      updated_at,
-      resolved_at
-    FROM approval_records
-    WHERE run_id = ?
-    ORDER BY created_at ASC, updated_at ASC
-  `).all(runId) as Array<{
-    id: string;
-    run_id: string;
-    step_id: string | null;
-    session_id: string | null;
-    tool_name: string;
-    args: string;
-    status: 'pending' | 'approved' | 'denied' | 'invalidated';
-    metadata: string | null;
-    created_at: number;
-    updated_at: number;
-    resolved_at: number | null;
-  }>;
-
-  return rows.map(mapApprovalRowToRecord);
-}
-
 export function saveContextSnapshot(runId: string, snapshot: unknown, stepId?: string) {
   const database = getDb();
   const now = Date.now();
@@ -1041,7 +807,7 @@ export function getLatestContextSnapshot<T>(runId: string): T | null {
     SELECT snapshot
     FROM context_snapshots
     WHERE run_id = ?
-    ORDER BY created_at DESC
+    ORDER BY created_at DESC, rowid DESC
     LIMIT 1
   `).get(runId) as { snapshot: string } | undefined;
 
@@ -1054,7 +820,7 @@ export function getLatestContextSnapshotByStep<T>(runId: string, stepId: string)
     SELECT snapshot
     FROM context_snapshots
     WHERE run_id = ? AND step_id = ?
-    ORDER BY created_at DESC
+    ORDER BY created_at DESC, rowid DESC
     LIMIT 1
   `).get(runId, stepId) as { snapshot: string } | undefined;
 
@@ -1154,98 +920,10 @@ export function getRecentSessionContextSummaries(sessionId: string, limit = 3, e
     .filter((summary): summary is RunContextSummary => Boolean(summary));
 }
 
-export function getTokenUsageDetails(query: MonitoringTokenQuery = {}): MonitoringTokenQueryResult {
-  const db = getDb();
-  const page = Number.isFinite(query.page) && Number(query.page) > 0 ? Math.floor(Number(query.page)) : 1;
-  const pageSize = Number.isFinite(query.pageSize) && Number(query.pageSize) > 0 ? Math.min(Math.floor(Number(query.pageSize)), 100) : 20;
-  const { whereClause, params, normalizedAgentId } = buildMonitoringWhereClause(query);
-  const totalRow = db.prepare(`
-    SELECT COUNT(*) as count
-    FROM (SELECT id,session_id,role,content,timestamp,usage,tool_calls,model FROM messages
-      UNION ALL SELECT id,session_id,'assistant',purpose,timestamp,usage,NULL,model FROM auxiliary_usage) AS messages
-    INNER JOIN sessions ON sessions.id = messages.session_id
-    ${whereClause}
-  `).get(...params) as { count: number };
-  const total = totalRow?.count || 0;
-  const totalPages = total === 0 ? 1 : Math.ceil(total / pageSize);
-  const safePage = Math.min(page, totalPages);
-  const offset = (safePage - 1) * pageSize;
-  const baseSelect = `
-    SELECT
-      messages.id,
-      messages.session_id,
-      sessions.title AS session_title,
-      sessions.agent_id,
-      messages.role,
-      messages.content,
-      messages.timestamp,
-      messages.usage,
-      messages.tool_calls,
-      messages.model
-    FROM (SELECT id,session_id,role,content,timestamp,usage,tool_calls,model FROM messages
-      UNION ALL SELECT id,session_id,'assistant',purpose,timestamp,usage,NULL,model FROM auxiliary_usage) AS messages
-    INNER JOIN sessions ON sessions.id = messages.session_id
-    ${whereClause}
-  `;
-  const rows = db.prepare(`
-    ${baseSelect}
-    ORDER BY messages.timestamp DESC
-    LIMIT ? OFFSET ?
-  `).all(...params, pageSize, offset) as Array<{
-    id: string;
-    session_id: string;
-    session_title: string;
-    agent_id: string | null;
-    role: ChatMessage['role'];
-    content: string;
-    timestamp: number;
-    usage: string;
-    tool_calls: string | null;
-    model: string | null;
-  }>;
-  const aggregateRows = db.prepare(`
-    ${baseSelect}
-    ORDER BY messages.timestamp DESC
-  `).all(...params) as Array<{
-    id: string;
-    session_id: string;
-    session_title: string;
-    agent_id: string | null;
-    role: ChatMessage['role'];
-    content: string;
-    timestamp: number;
-    usage: string;
-    tool_calls: string | null;
-    model: string | null;
-  }>;
-  const items = mapMonitoringRows(rows, () => undefined);
-  const aggregateItems = mapMonitoringRows(aggregateRows, () => undefined);
-  const aggregations = aggregateItems.reduce((acc, item) => ({
-    promptTokens: acc.promptTokens + item.promptTokens,
-    completionTokens: acc.completionTokens + item.completionTokens,
-    totalTokens: acc.totalTokens + item.totalTokens
-  }), {
-    promptTokens: 0,
-    completionTokens: 0,
-    totalTokens: 0
-  });
+export const { createApprovalRecord, getApprovalRecord, resolveApprovalRecord, getPendingApproval, getApprovalRecords } = createApprovalStore(getDb, touchRunActivity);
 
-  return {
-    items,
-    total,
-    page: safePage,
-    pageSize,
-    totalPages,
-    aggregations: {
-      agentId: normalizedAgentId || undefined,
-      promptTokens: aggregations.promptTokens,
-      completionTokens: aggregations.completionTokens,
-      totalTokens: aggregations.totalTokens,
-      totalRecords: aggregateItems.length,
-      models: buildTokenMetricFacets(aggregateItems, (item) => item.model),
-      roles: buildTokenMetricFacets(aggregateItems, (item) => item.role)
-    }
-  };
+export function getTokenUsageDetails(query: MonitoringTokenQuery = {}): MonitoringTokenQueryResult {
+  return queryTokenUsage(getDb(), query);
 }
 
 export function isStoredAttachmentReferenced(storedPath: string): boolean {

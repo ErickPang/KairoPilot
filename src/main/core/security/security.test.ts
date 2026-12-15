@@ -92,6 +92,8 @@ describe('PermissionGuard', () => {
       enabled: true,
       requiresApproval: true,
       timeoutMs: 60000,
+      backgroundTimeoutMs: 600000,
+      processIsolation: 'off',
       maxBufferBytes: 262144,
       allowInteractive: false
     });
@@ -99,6 +101,8 @@ describe('PermissionGuard', () => {
       enabled: true,
       requiresApproval: false,
       timeoutMs: 120000,
+      backgroundTimeoutMs: 600000,
+      processIsolation: 'off',
       maxBufferBytes: 1048576,
       allowInteractive: false
     });

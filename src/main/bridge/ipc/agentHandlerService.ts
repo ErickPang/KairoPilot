@@ -22,7 +22,7 @@ import { executionAgentForTask } from '../../services/projectService';
 import { requireTask,settingsForTask } from '../../services/taskSettingsService';
 import { strictTaskModel } from '../../services/workbenchConfigService';
 import { getApprovalRecord, getRunById, getSessionById, updateRun, updateSessionMessages } from '../../store/chat';
-import { withTaskExecution, isTaskExecuting,isWorkbenchBusy,isWorkbenchShuttingDown } from '../../services/workbenchExecution';
+import { withTaskExecution, isTaskExecuting,isTaskBusy,isWorkbenchShuttingDown } from '../../services/workbenchExecution';
 import type { AgentRuntime } from '../../core/agent/runtime';
 import type { ChatMessage } from '../../core/llm/types';
 import type { RuntimeExecutionResult, RuntimeUpdate } from '../../core/agent/runEngine';
@@ -42,7 +42,7 @@ export async function resolveRuntimeForRun(runId: string, sender: WebContents, c
   const executionAgent = executionAgentForTask(session);
   if(planning){
     const plan=run.executionContext?.planId?taskPlans.getTaskPlan(run.executionContext.planId):null;
-    if(!plan||plan.sessionId!==session.id||plan.planningRunId!==run.id||plan.status!=='planning'||run.status!=='waiting_approval')throw new Error('Planning approval does not match a pending investigation.');
+    if(!plan||plan.sessionId!==session.id||plan.planningRunId!==run.id||plan.status!=='planning'||!(run.status==='waiting_approval'||run.status==='paused'))throw new Error('Planning approval does not match a pending investigation.');
     restrictPlanningAgent(executionAgent,session.executionRoot!);executionAgent.systemPrompt+=PLANNING_PROMPT;
   }
   if(!planning&&run.executionContext?.planId) {
@@ -101,7 +101,7 @@ export function persistAgentSessionHistory(agent: { getSessionHistory: () => Cha
 
 export function mapRuntimeExecutionResult(result: RuntimeExecutionResult): AgentRuntimeInvokeResult {
   return {
-    success: result.status === 'cancelled' || (result.status !== 'failed' && !result.error),
+    success: result.status === 'paused' || result.status === 'cancelled' || (result.status !== 'failed' && !result.error),
     content: result.content,
     error: result.error,
     status: result.status,
@@ -143,14 +143,24 @@ function normalizeAgentChatRequest(input: unknown): AgentChatRequest {
   return { sessionId: payload.sessionId, content, attachments, referenceIds: payload.referenceIds as string[] | undefined, draftRevision: payload.draftRevision as number | undefined };
 }
 
+function runWithSessionQueue<T>(sessionId: string, sender: WebContents, operation: () => Promise<T>, resumeRunId?: string) {
+  return withTaskExecution(sessionId, async () => {
+    try {
+      return await operation();
+    } finally {
+      holdQueueAfterRun(sessionId);
+      scheduleQueuedMessages(sender, sessionId);
+    }
+  }, {resumeRunId});
+}
+
 export async function runActiveAgentChat(input: unknown, sender: WebContents) {
   const request=normalizeAgentChatRequest(input);
   if(queuedMessages(request.sessionId).length)throw new Error('This task has pending queued messages. Send to its queue or cancel them first.');
-  try{return await withTaskExecution(request.sessionId,()=>runTaskChatWithinLease(request,sender));}
-  finally{holdQueueAfterRun(request.sessionId);scheduleQueuedMessages(sender);}
+  return runWithSessionQueue(request.sessionId, sender, () => runTaskChatWithinLease(request, sender));
 }
 export async function approveStoredTaskPlan(sessionId:string,planId:string,revision:number,sender:WebContents) {
-  try{return await withTaskExecution(sessionId,async()=>{
+  return runWithSessionQueue(sessionId, sender, async () => {
     await validatePlanInvestigation(sessionId,planId,revision);
     const plan=claimTaskPlan(sessionId,planId,revision);
     try {
@@ -160,7 +170,7 @@ export async function approveStoredTaskPlan(sessionId:string,planId:string,revis
       taskPlans.updateTaskPlan(current.id,current.revision,{status:'failed',error:mapUnknownError(error)});
       throw error;
     }
-  });}finally{holdQueueAfterRun(sessionId);scheduleQueuedMessages(sender);}
+  });
 }
 async function runTaskChatWithinLease(request:AgentChatRequest,sender:WebContents,approvedPlan?:TaskPlan,queueId?:string) {
   const session=getSessionById(requireTask(request.sessionId).id);
@@ -214,7 +224,7 @@ async function runTaskChatWithinLease(request:AgentChatRequest,sender:WebContent
       plan=taskPlans.getTaskPlan(plan.id)!;
       const pending=planning&&result.status==='completed'&&Boolean(result.content?.trim())&&result.content!.length<=30000&&taskPlanFingerprint(plan,false)===planningBasis;
       const suspended=['waiting_approval','paused'].includes(result.status);
-      const patch=planning?{status:pending?'pending' as const:suspended?'planning' as const:'failed' as const,body:result.content?.slice(0,30000)||'',fingerprint:pending?taskPlanFingerprint(plan):planningBasis,error:result.error || (pending||suspended?undefined:'Planning was incomplete or its context changed. Generate a new plan.')}:{status:result.status==='completed'?'completed' as const:suspended?'executing' as const:'failed' as const,error:result.error};
+      const patch=planning?{status:pending?'pending' as const:suspended?'planning' as const:'failed' as const,body:result.content?.slice(0,30000)||'',fingerprint:pending?taskPlanFingerprint(plan):planningBasis,error:suspended?undefined:result.error || (pending?undefined:'Planning was incomplete or its context changed. Generate a new plan.')}:{status:result.status==='completed'?'completed' as const:suspended?'executing' as const:'failed' as const,error:suspended?undefined:result.error};
       plan=taskPlans.updateTaskPlan(plan.id,plan.revision,patch);
     }
     if(planning&&plan?.status==='failed')return {...mapRuntimeExecutionResult(result),success:false,error:plan.error};
@@ -246,18 +256,19 @@ export async function runStoredAgentAction(
 ) {
   const run = getRunById(runId);
   if (!run) throw new Error(`Run not found: ${runId}`);
+  const planningContinuation = planningApproval || (run.executionContext?.phase === 'planning' && run.status === 'paused');
   if (run.status === 'cancelled') throw new Error('This execution has ended. Start a new conversation.');
-  try{return await withTaskExecution(run.sessionId, async () => {
-    const { agent } = await resolveRuntimeForRun(runId, sender,false,planningApproval);
+  return runWithSessionQueue(run.sessionId, sender, async () => {
+    const { agent } = await resolveRuntimeForRun(runId, sender,false,planningContinuation);
     if (isWorkbenchShuttingDown()) throw new Error('Application is quitting.');
     try {
       const result=await operation(agent);
       persistAgentSessionHistory(agent,run.sessionId);
-      if(planningApproval&&run.executionContext?.planId){
+      if(planningContinuation&&run.executionContext?.planId){
         const plan=taskPlans.getTaskPlan(run.executionContext.planId)!;
         const pending=result.status==='completed'&&Boolean(result.content?.trim())&&result.content!.length<=30000&&taskPlanFingerprint(plan,false)===plan.fingerprint;
         const suspended=['waiting_approval','paused'].includes(result.status);
-        const next=taskPlans.updateTaskPlan(plan.id,plan.revision,{status:pending?'pending':suspended?'planning':'failed',body:result.content?.slice(0,30000)||'',fingerprint:pending?taskPlanFingerprint(plan):plan.fingerprint,error:result.error||(pending||suspended?undefined:'Planning was incomplete or its context changed. Generate a new plan.')});
+        const next=taskPlans.updateTaskPlan(plan.id,plan.revision,{status:pending?'pending':suspended?'planning':'failed',body:result.content?.slice(0,30000)||'',fingerprint:pending?taskPlanFingerprint(plan):plan.fingerprint,error:suspended?undefined:result.error||(pending?undefined:'Planning was incomplete or its context changed. Generate a new plan.')});
         if(next.status==='failed')return mapRuntimeExecutionResult({...result,status:'failed',error:next.error});
       }
       if(result.status==='completed')scheduleProjectMemory(result.runId);
@@ -268,25 +279,34 @@ export async function runStoredAgentAction(
     } finally {
       persistAgentSessionHistory(agent, run.sessionId);
     }
-  }, { resumeRunId: runId });}finally{holdQueueAfterRun(run.sessionId);scheduleQueuedMessages(sender);}
+  }, runId);
 }
 
-let queueScheduled=false;
-let queueDraining=false;
-export function scheduleQueuedMessages(sender:WebContents){
- if(queueScheduled||queueDraining||sender.isDestroyed())return;
- queueScheduled=true;
- setTimeout(()=>{
-  queueScheduled=false;
-  if(sender.isDestroyed()||queueDraining||isWorkbenchBusy())return;
-  const item=nextTaskQueueMessage();if(!item)return;
-  queueDraining=true;
-  void withTaskExecution(item.sessionId,async()=>{
-   try{const claimed=claimQueuedMessage(item);await runTaskChatWithinLease(queuedRequest(claimed),sender,undefined,item.id);}
-   catch(error){const current=queueMessage(item.id);if(current?.status==='dispatching'||current?.status==='queued')updateQueueMessage(current,{status:'blocked',error:mapUnknownError(error)});holdTaskQueue(item.sessionId,'Queued execution could not start. Review and continue explicitly.');}
-   finally{holdQueueAfterRun(item.sessionId);}
-  }).catch(()=>undefined).finally(()=>{queueDraining=false;scheduleQueuedMessages(sender);});
- },0);
+const scheduledSessions = new Set<string>();
+
+export function scheduleQueuedMessages(sender: WebContents, sessionId: string) {
+  if (scheduledSessions.has(sessionId) || isWorkbenchShuttingDown() || sender.isDestroyed()) return;
+  scheduledSessions.add(sessionId);
+  setTimeout(() => {
+    scheduledSessions.delete(sessionId);
+    if (sender.isDestroyed() || isWorkbenchShuttingDown() || isTaskBusy(sessionId)) return;
+    const item = nextTaskQueueMessage(sessionId);
+    if (!item) return;
+    void withTaskExecution(sessionId, async () => {
+      try {
+        const claimed = claimQueuedMessage(item);
+        await runTaskChatWithinLease(queuedRequest(claimed), sender, undefined, item.id);
+      } catch (error) {
+        const current = queueMessage(item.id);
+        if (current && ['dispatching', 'queued'].includes(current.status)) {
+          updateQueueMessage(current, {status: 'blocked', error: mapUnknownError(error)});
+        }
+        holdTaskQueue(sessionId, 'Queued execution could not start. Review and continue explicitly.');
+      } finally {
+        holdQueueAfterRun(sessionId);
+      }
+    }).finally(() => scheduleQueuedMessages(sender, sessionId)).catch(error => console.error('[Task queue]', mapUnknownError(error)));
+  }, 0);
 }
 
 export async function runApprovalResponse(approvalId: string, approved: boolean, sender: WebContents, scope: import('../../../shared/contracts').ApprovalDecisionScope = 'once') {

@@ -1,3 +1,5 @@
+import { readKairoPilotConfig, saveKairoPilotConfig } from '../src/main/store/configRepository';
+import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { BrowserWindow } from 'electron';
@@ -99,4 +101,62 @@ export async function verifySessionApprovalRestart(invoke: Invoke, output: strin
   assert(result.status === 'completed' && !result.approvalId, 'session approval: conversation grant survives a complete Electron process restart');
   const search = await invoke<AgentRuntimeInvokeResult>(C.agentChat,{sessionId:fixture.searchSessionId,content:'SESSION_SEARCH_NEW QUERY=重启后保险政策查询'});
   assert(search.status === 'completed' && !search.approvalId && fs.readFileSync(path.join(output,'session-search-queries.jsonl'),'utf8').includes('重启后保险政策查询'), 'session approval: changed search query reuses its capability grant after a complete process restart');
+}
+
+export async function verifyWebReadApproval(window: BrowserWindow, invoke: Invoke, output: string, assert: Assert) {
+  const servers = [http.createServer((_request,response)=>response.end('First site content')),http.createServer((_request,response)=>response.end('Second site content'))];
+  await Promise.all(servers.map(server=>new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))));
+  const origins = servers.map(server=>`http://127.0.0.1:${(server.address() as {port:number}).port}`);
+  const config = readKairoPilotConfig();
+  config.workbench!.permissions.network.allowedDomains.push(...origins);
+  saveKairoPilotConfig(config);
+  const js = (code:string)=>window.webContents.executeJavaScript(code);
+  const wait = (condition:string)=>js(`new Promise(resolve=>{const end=Date.now()+8000;const timer=setInterval(()=>{if(${condition}){clearInterval(timer);resolve(true);}else if(Date.now()>end){clearInterval(timer);resolve(false);}},25);})`);
+  const run = (id:string,tool:string,url:string,extra:Record<string,unknown>={})=>invoke<AgentRuntimeInvokeResult>(C.agentChat,{sessionId:id,content:`SESSION_NETWORK_FETCH DATA=${JSON.stringify({tool,args:{url,...extra}})}`});
+  const create = async()=>{
+    const task = await invoke<SessionSummary>(C.chatCreateSession);
+    const settings = getDb().prepare('SELECT execution_settings FROM sessions WHERE id=?').get(task.id) as {execution_settings:string};
+    const value = JSON.parse(settings.execution_settings);
+    value.permissions.network={enabled:true,allowedDomains:origins};
+    value.permissions.policy.approvalMode='always';
+    getDb().prepare('UPDATE sessions SET execution_settings=? WHERE id=?').run(JSON.stringify(value),task.id);
+    return task;
+  };
+  try {
+    const task=await create();
+    const first=await run(task.id,'fetch_webpage',origins[0]+'/one');
+    assert(first.status==='waiting_approval','network: first website read asks for approval');
+    await window.reload();
+    assert(await wait(`document.querySelector('.approval-scope-select [role=combobox]')`),'network: approval choices render in the current task');
+    await js(`document.querySelector('.approval-scope-select [role=combobox]').click()`);
+    assert(await wait(`document.querySelector('[data-option-value=session_network_read]')`),'network: broad conversation web reading is an explicit third choice');
+    assert(await js(`document.querySelector('[data-option-value=session]').textContent.includes('本会话允许此站点') && document.querySelector('[data-option-value=session]').textContent.includes(${JSON.stringify(origins[0])})`),'network: site choice states the exact origin');
+    await js(`document.querySelector('[data-option-value=session]').click()`);
+    assert(await wait(`!document.querySelector('[data-inline-approval]') && document.querySelector('[data-run-summary=completed]')`),'network: site approval resumes the request');
+    assert((await run(task.id,'http_request',origins[0]+'/two')).status==='completed','network: site authorization is shared by both reading tools');
+    const second=await run(task.id,'fetch_webpage',origins[1]+'/one');
+    assert(second.status==='waiting_approval','network: site authorization asks again for another origin');
+    await window.reload();
+    assert(await wait(`document.querySelector('.approval-scope-select [role=combobox]')`),'network: second site still has explicit choices');
+    await js(`document.querySelector('.approval-scope-select [role=combobox]').click()`);
+    assert(await wait(`document.querySelector('[data-option-value=session_network_read]')`),'network: conversation choice is available on the second site');
+    fs.writeFileSync(path.join(output,'network-approval.png'),(await window.webContents.capturePage()).toPNG());
+    await js(`document.querySelector('[data-option-value=session_network_read]').click()`);
+    assert(await wait(`!document.querySelector('[data-inline-approval]') && document.querySelectorAll('[data-run-summary=completed]').length===3`),'network: broad conversation approval completes normally');
+    assert((await run(task.id,'http_request',origins[1]+'/two',{method:'HEAD'})).status==='completed','network: conversation permission covers another tool and HEAD reads');
+    assert((await run(task.id,'fetch_webpage',origins[0]+'/three')).status==='completed','network: conversation permission reuses reads across origins');
+    const post=await run(task.id,'http_request',origins[1]+'/submit',{method:'POST',body:'payload'});
+    assert(post.status==='waiting_approval','network: submitting data still asks for a separate decision');
+    await invoke(C.agentCancelRun,{runId:post.runId});
+    const other=await create();
+    const isolated=await run(other.id,'fetch_webpage',origins[1]+'/four');
+    assert(isolated.status==='waiting_approval','network: a different conversation does not inherit the grant');
+    const invalid=await invoke<AgentRuntimeInvokeResult>(C.agentConfirmResponse,{id:isolated.approvalId,approved:false,scope:'session_network_read'});
+    assert(!invalid.success && getRunById(isolated.runId!)?.status==='waiting_approval','network: denial cannot grant reusable permission');
+    await invoke(C.agentCancelRun,{runId:isolated.runId});
+    const row=getDb().prepare('SELECT metadata FROM approval_records WHERE id=?').get(second.approvalId) as {metadata:string};
+    assert(JSON.parse(row.metadata).decisionScope==='session_network_read','network: persisted audit records the explicitly selected scope');
+  } finally {
+    await Promise.all(servers.map(server=>new Promise<void>(resolve=>{server.closeAllConnections();server.close(()=>resolve());})));
+  }
 }

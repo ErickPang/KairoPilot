@@ -75,6 +75,90 @@ describe('executeRunEngine', () => {
     }
   });
 
+  it.each([0, 8])('runs beyond eight tool iterations by default (saved iterations=%s)', async iterations => {
+    const history: ChatMessage[] = [{ role: 'user', content: 'read then answer' }];
+    let calls = 0;
+    const chat = vi.fn(async () => ++calls <= 12
+      ? { role: 'assistant' as const, content: '', tool_calls: [{ id: `read-${calls}`, type: 'function' as const, function: { name: 'read_file', arguments: '{}' } }] }
+      : { role: 'assistant' as const, content: 'Finished after twelve reads.' });
+    const emitUpdate = vi.fn();
+    const handleToolCall = vi.fn(async ({ call }: { call: { id: string } }) => {
+      history.push({ role: 'tool', tool_call_id: call.id, content: 'saved evidence' });
+      return { type: 'continue' as const };
+    });
+    const result = await executeRunEngine({
+      llm: { chat } as unknown as LLMProvider, tools: [], runId: 'unlimited', userInput: 'read then answer',
+      options: iterations ? { iterations } : undefined,
+      buildModelContext: () => ({ messages: [...history], metadata: createEmptyMetadata('') }),
+      handleToolCall, persistSnapshot: vi.fn(), emitUpdate,
+      pushHistory: message => { history.push(message); }, shouldBlockSensitiveDisclosure: () => false
+    });
+    expect(result).toMatchObject({ status: 'completed', content: 'Finished after twelve reads.' });
+    expect(chat).toHaveBeenCalledTimes(13);
+    expect(handleToolCall).toHaveBeenCalledTimes(12);
+    expect(emitUpdate).not.toHaveBeenCalledWith(undefined, expect.objectContaining({ type: 'run-paused' }));
+  });
+
+  it.each(['pause', 'cancel'] as const)('still honors %s after eight iterations without a cap', async kind => {
+    let iterations = 0;
+    const chat = vi.fn(async () => ({ role: 'assistant' as const, content: '', tool_calls: [{ id: `read-${iterations}`, type: 'function' as const, function: { name: 'read_file', arguments: '{}' } }] }));
+    const result = await executeRunEngine({
+      llm: { chat } as unknown as LLMProvider, tools: [], runId: 'interrupt', userInput: 'read',
+      beforeModelStep: async count => { iterations = count + 1; },
+      shouldInterrupt: () => iterations >= 10 ? { kind } : null,
+      buildModelContext: () => ({ messages: [], metadata: createEmptyMetadata('') }),
+      handleToolCall: async () => ({ type: 'continue' }), persistSnapshot: vi.fn(), emitUpdate: vi.fn(),
+      pushHistory: vi.fn(), shouldBlockSensitiveDisclosure: () => false
+    });
+    expect(result.status).toBe(kind === 'pause' ? 'paused' : 'cancelled');
+    expect(chat).toHaveBeenCalledTimes(9);
+  });
+
+  it('pauses at the explicit tool iteration limit and continues from the saved tool results', async () => {
+    const history: ChatMessage[] = [{ role: 'user', content: 'read then answer' }];
+    const llm = { chat: vi.fn()
+      .mockResolvedValueOnce({ role: 'assistant', content: '', tool_calls: [{ id: 'read', function: { name: 'read_file', arguments: '{}' } }] })
+      .mockResolvedValueOnce({ role: 'assistant', content: 'Based on the saved result.' })
+    } as unknown as LLMProvider;
+    const persistSnapshot = vi.fn();
+    const emitUpdate = vi.fn();
+    const handleToolCall = vi.fn(async () => {
+      history.push({ role: 'tool', tool_call_id: 'read', content: 'saved evidence' });
+      return { type: 'continue' as const };
+    });
+    const params = {
+      llm, tools: [], runId: 'limit', userInput: 'read then answer',
+      buildModelContext: () => ({ messages: [...history], metadata: createEmptyMetadata('') }),
+      handleToolCall, persistSnapshot, emitUpdate,
+      pushHistory: (message: ChatMessage) => { history.push(message); },
+      shouldBlockSensitiveDisclosure: () => false
+    };
+    const paused = await executeRunEngine({ ...params, options: { maxIterations: 1 } });
+    expect(paused).toMatchObject({ status: 'paused', error: 'ITERATION_LIMIT_REACHED' });
+    expect(llm.chat).toHaveBeenCalledTimes(1);
+    expect(chatStoreMocks.updateRun).not.toHaveBeenCalledWith('limit', expect.objectContaining({ status: 'completed' }));
+    expect(persistSnapshot).toHaveBeenLastCalledWith('limit', expect.objectContaining({ iterations: 1 }));
+    expect(emitUpdate).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ type: 'run-paused', error: 'ITERATION_LIMIT_REACHED' }));
+
+    const completed = await executeRunEngine({ ...params, options: { iterations: 1, maxIterations: 2 } });
+    expect(completed.status).toBe('completed');
+    expect(handleToolCall).toHaveBeenCalledTimes(1);
+    expect(llm.chat).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining({ content: 'saved evidence' })]), []);
+  });
+
+  it('pauses without another inference when an approval exhausted the saved iteration budget', async () => {
+    const chat = vi.fn();
+    const result = await executeRunEngine({
+      llm: { chat } as unknown as LLMProvider, tools: [], runId: 'approval-limit', userInput: 'continue',
+      options: { iterations: 8, maxIterations: 8 },
+      buildModelContext: () => ({ messages: [], metadata: createEmptyMetadata('') }),
+      handleToolCall: vi.fn(), persistSnapshot: vi.fn(), emitUpdate: vi.fn(), pushHistory: vi.fn(),
+      shouldBlockSensitiveDisclosure: () => false
+    });
+    expect(result.status).toBe('paused');
+    expect(chat).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('静默模型请求可以取消，包括最终汇总（summary=%s）', async (summary) => {
     let cancelRequested = false;
     let calls = 0;

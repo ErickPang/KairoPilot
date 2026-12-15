@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   KAIRO_EVENT_CHANNELS,
   KAIRO_INVOKE_CHANNELS,
@@ -16,6 +16,9 @@ function assertAllowedChannel(channel: string, allowedChannels: Set<string>) {
 }
 
 contextBridge.exposeInMainWorld('kairo', {
+  getPathForFile(file: File) {
+    return webUtils.getPathForFile(file)
+  },
   invoke(channel: KairoInvokeChannel, ...args: unknown[]) {
     assertAllowedChannel(channel, ALLOWED_INVOKE_CHANNELS)
     return ipcRenderer.invoke(channel, ...args)

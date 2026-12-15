@@ -123,8 +123,8 @@ class FakeDatabase {
       return row ? { run_id: row.run_id } : undefined;
     }
 
-    if (sql === 'SELECT snapshot FROM context_snapshots WHERE run_id = ? ORDER BY created_at DESC LIMIT 1') {
-      const rows = filterRows('context_snapshots', 'run_id', args[0]).sort(compareByNumber('created_at', 'desc'));
+    if (sql === 'SELECT snapshot FROM context_snapshots WHERE run_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1') {
+      const rows = filterRows('context_snapshots', 'run_id', args[0]).sort((left, right) => Number(right.created_at) - Number(left.created_at) || Number(right.rowid) - Number(left.rowid));
       return rows[0] ? { snapshot: rows[0].snapshot } : undefined;
     }
 

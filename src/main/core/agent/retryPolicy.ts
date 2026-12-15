@@ -15,6 +15,10 @@ export type ErrorCategory =
   | 'unknown';         // 未知错误 → 保守不可重试
 
 export interface RetryConfig {
+  /** Total wall-clock budget for this request series, including backoff. */
+  maxElapsedMs: number;
+  firstResponseTimeoutMs: number;
+  idleTimeoutMs: number;
   /** 最大重试次数 */
   maxRetries: number;
   /** 初始退避延迟（毫秒） */
@@ -28,6 +32,9 @@ export interface RetryConfig {
 }
 
 export const DEFAULT_RETRY_CONFIG: RetryConfig = {
+  maxElapsedMs: 120000,
+  firstResponseTimeoutMs: 60000,
+  idleTimeoutMs: 30000,
   maxRetries: 3,
   initialDelayMs: 1000,
   backoffMultiplier: 2,
@@ -48,7 +55,6 @@ export function categorizeError(error: unknown): ErrorCategory {
   if (statusCode === 429) return 'rate_limit';
   if (statusCode === 408) return 'timeout';
   if (statusCode === 413) return 'context_overflow';
-  if (statusCode === 400) return 'bad_request';
   if (statusCode === 401 || statusCode === 403) return 'auth_failure';
   if (statusCode && statusCode >= 500 && statusCode < 600) return 'server_error';
 
@@ -60,6 +66,7 @@ export function categorizeError(error: unknown): ErrorCategory {
   if (/content.?filter|safety|content policy|moderation/i.test(lower)) return 'content_filter';
   if (/unauthorized|invalid.*api.?key|authentication|forbidden/i.test(lower)) return 'auth_failure';
   if (/context.?length|token.?limit|maximum context length|reduce the length/i.test(lower)) return 'context_overflow';
+  if (statusCode === 400) return 'bad_request';
   if (/stream_options|include_usage|unsupported|unrecognized|unknown parameter|invalid value/i.test(lower)) return 'bad_request';
 
   return 'unknown';
@@ -90,6 +97,16 @@ export function computeBackoffDelay(attempt: number, config: RetryConfig): numbe
   return Math.min(jitter, config.maxDelayMs);
 }
 
+export function providerRetryDelay(error: Error, now = Date.now()): number | undefined {
+  const value = error as Error & { retryAfter?: unknown; headers?: { get?: (name: string) => string | null; [name: string]: unknown } };
+  const raw = value.retryAfter ?? (typeof value.headers?.get === 'function' ? value.headers.get('retry-after') : value.headers?.['retry-after']);
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds)) return seconds >= 0 ? Math.ceil(seconds * 1000) : undefined;
+  const date = Date.parse(raw);
+  return Number.isFinite(date) ? Math.max(0, date - now) : undefined;
+}
+
 export function isRetryable(category: ErrorCategory, config: RetryConfig): boolean {
   return config.retryableCategories.includes(category);
 }
@@ -98,7 +115,7 @@ export function isRetryable(category: ErrorCategory, config: RetryConfig): boole
 // 流式调用重试包装器
 // ---------------------------------------------------------------------------
 export interface StreamCallParams {
-  streamFn: (attempt: number) => Promise<{
+  streamFn: (attempt: number, signal: AbortSignal, onActivity: () => void) => Promise<{
     content: string;
     toolCalls: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
     model: string;
@@ -107,6 +124,14 @@ export interface StreamCallParams {
   onRetry?: (attempt: number, error: Error, delayMs: number) => void;
   config?: Partial<RetryConfig>;
   signal?: AbortSignal;
+}
+
+export class ModelRequestTimeoutError extends Error {
+  constructor(readonly phase: 'total' | 'first_response' | 'idle') {
+    const descriptions = { total: '模型请求达到总时间上限', first_response: '等待模型首次响应超时', idle: '模型输出长时间没有进展' };
+    super(`MODEL_REQUEST_TIMEOUT (${phase}): ${descriptions[phase]}。已停止请求，保留已接收的内容，请检查模型服务后重试。`);
+    this.name = 'ModelRequestTimeoutError';
+  }
 }
 
 export async function executeWithRetry(params: StreamCallParams): Promise<{
@@ -123,32 +148,66 @@ export async function executeWithRetry(params: StreamCallParams): Promise<{
   } = params;
 
   const config: RetryConfig = { ...DEFAULT_RETRY_CONFIG, ...userConfig };
-  let lastError: Error | undefined;
-
-  for (let attempt = 0; attempt <= config.maxRetries; attempt++) {
-    try {
-      if (signal?.aborted) throw new Error('Execution interrupted.');
-      return await streamFn(attempt);
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      lastError = error instanceof Error ? error : new Error(String(error));
-      const category = categorizeError(lastError);
-
-      if (attempt >= config.maxRetries || !isRetryable(category, config)) {
-        throw lastError;
-      }
-
-      const delayMs = computeBackoffDelay(attempt, config);
-      onRetry?.(attempt + 1, lastError, delayMs);
-
-      await new Promise<void>((resolve, reject) => {
-        const interrupt = () => { clearTimeout(timer); signal?.removeEventListener('abort', interrupt); reject(new Error('Execution interrupted.')); };
-        const timer = setTimeout(() => { signal?.removeEventListener('abort', interrupt); resolve(); }, delayMs);
-        signal?.addEventListener('abort', interrupt, { once: true });
-        if (signal?.aborted) interrupt();
-      });
-    }
+  if (!Number.isSafeInteger(config.maxRetries) || config.maxRetries < 0 || config.maxRetries > 10 ||
+      ![config.maxElapsedMs, config.firstResponseTimeoutMs, config.idleTimeoutMs, config.initialDelayMs, config.maxDelayMs, config.backoffMultiplier].every(value => Number.isFinite(value) && value > 0)) {
+    throw new Error('Invalid model retry budget.');
   }
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const abort = () => controller.abort(new Error('Execution interrupted.'));
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort();
+  const deadline = setTimeout(() => controller.abort(new ModelRequestTimeoutError('total')), config.maxElapsedMs);
+  let phaseTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearPhaseTimer = () => { if (phaseTimer) clearTimeout(phaseTimer); phaseTimer = undefined; };
+  const armPhase = (phase: 'first_response' | 'idle') => {
+    clearPhaseTimer();
+    if (!controller.signal.aborted) phaseTimer = setTimeout(() => controller.abort(new ModelRequestTimeoutError(phase)), phase === 'first_response' ? config.firstResponseTimeoutMs : config.idleTimeoutMs);
+  };
+  // Race also settles an adapter that ignores AbortSignal; the adapter still receives cancellation.
+  const abortable = async <T>(operation: () => Promise<T>): Promise<T> => {
+    if (controller.signal.aborted) throw controller.signal.reason;
+    let stop: () => void = () => {};
+    const interrupted = new Promise<never>((_resolve, reject) => {
+      stop = () => reject(controller.signal.reason);
+      controller.signal.addEventListener('abort', stop, { once: true });
+    });
+    try { return await Promise.race([operation(), interrupted]); }
+    finally { controller.signal.removeEventListener('abort', stop); }
+  };
+  let lastError: Error | undefined;
+  try {
+    for (let attempt = 0; attempt <= config.maxRetries; attempt++) {
+      try {
+        armPhase('first_response');
+        return await abortable(() => streamFn(attempt, controller.signal, () => armPhase('idle')));
+      } catch (error) {
+        clearPhaseTimer();
+        if (controller.signal.aborted) throw controller.signal.reason;
+        lastError = error instanceof Error ? error : new Error(String(error));
+        const category = categorizeError(lastError);
 
-  throw lastError ?? new Error('Retry exhausted with no error captured');
+        if (attempt >= config.maxRetries || !isRetryable(category, config)) {
+          throw lastError;
+        }
+
+        const delayMs = providerRetryDelay(lastError) ?? computeBackoffDelay(attempt, config);
+        // Never violate Retry-After by silently clamping it to an earlier retry.
+        if (delayMs > config.maxDelayMs || Date.now() - startedAt + delayMs >= config.maxElapsedMs) throw lastError;
+        onRetry?.(attempt + 1, lastError, delayMs);
+
+        await abortable(() => new Promise<void>((resolve, reject) => {
+          const interrupt = () => { clearTimeout(timer); reject(controller.signal.reason); };
+          const timer = setTimeout(() => { controller.signal.removeEventListener('abort', interrupt); resolve(); }, delayMs);
+          controller.signal.addEventListener('abort', interrupt, { once: true });
+        }));
+      }
+    }
+
+    throw lastError ?? new Error('Retry exhausted with no error captured');
+  } finally {
+    clearTimeout(deadline);
+    clearPhaseTimer();
+    signal?.removeEventListener('abort', abort);
+  }
 }

@@ -22,7 +22,9 @@ export function ApprovalCard({request,busy,onConfirm,onDeny,stopAction}:{request
       <button type="button" className={`btn ${destructive?'btn-danger':'btn-primary'}`} data-approval-action="allow" disabled={busy} onClick={()=>onConfirm('once')}>{t('approval.allowOnce')}</button>
       {request.sessionApproval&&<Select className="approval-scope-select" popoverClassName="approval-scope-popover" aria-label={t('approval.chooseScope')} disabled={busy} value="once" displayValue=" " placement="top" align="end" onChange={scope=>onConfirm(scope as ApprovalDecisionScope)} options={[
         {value:'once',label:t('approval.allowOnce'),description:t('approval.onceDescription')},
-        {value:'session',label:t('approval.allowSession')}
+        {value:'session',label:t(request.sessionApproval.kind==='origin'?'approval.allowSite':'approval.allowSession'),
+          description:request.sessionApproval.kind==='origin'?t('approval.siteDescription',{target:request.sessionApproval.target}):undefined},
+        ...(request.sessionApproval.kind==='origin'?[{value:'session_network_read',label:t('approval.allowWebRead'),description:t('approval.webReadDescription')}]:[])
       ]}/>}
     </div></div>
   </section>;

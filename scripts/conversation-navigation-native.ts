@@ -95,7 +95,7 @@ try {
   if (window && !window.isDestroyed()) await screenshot('failure');
   fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ success: false, checks, errors, error: String(error), diagnostic: await js(`({ activeTag: document.activeElement?.tagName, activeRun: document.activeElement?.dataset.navigationRun, hasFocus: document.hasFocus(), tooltip: document.querySelector('[role=tooltip]')?.textContent })`) }, null, 2));
   process.exitCode = 1;
-} finally { window?.destroy(); app.exit(process.exitCode || 0); }
+} finally { window?.destroy(); app.exit(Number(process.exitCode ?? 0)); }
 
 }
 void main();

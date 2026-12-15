@@ -1,119 +1,62 @@
+import type Database from 'better-sqlite3';
 import type { ChatMessage } from '../core/llm/types';
 import { isVisibleSessionMessage, parseUsage } from './chatMessageUtils';
 import type {
   AgentStats,
-  ApprovalRecord,
-  MonitoringTokenUsageItem,
-  RunStatus,
-  ToolCallRecord
+  MonitoringTokenUsageItem
 } from '../../shared/contracts';
 
-export function buildAgentStats(params: {
-  defaultAgentId: string;
-  sessions: Array<{ id: string; agent_id: string | null }>;
-  messages: Array<{
-    session_id: string;
-    role: ChatMessage['role'];
-    content: string;
-    usage: string | null;
-    tool_calls: string | null;
-  }>;
-  runs: Array<{ id: string; agent_id: string | null; status: RunStatus }>;
-  approvals: Array<{ run_id: string; status: ApprovalRecord['status'] }>;
-  toolCalls: Array<{ run_id: string; status: ToolCallRecord['status'] }>;
-}): AgentStats[] {
-  const { defaultAgentId, sessions, messages, runs, approvals, toolCalls } = params;
-  const statsMap = new Map<string, AgentStats>();
-  const sessionAgentMap = new Map(sessions.map((session) => [session.id, session.agent_id || defaultAgentId]));
-  const runAgentMap = new Map(runs.map((run) => [run.id, run.agent_id || defaultAgentId]));
+// Match String.trim() for blank messages, including newlines and Unicode spaces.
+export const VISIBLE_CONTENT_SQL = `trim(content, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)) <> ''`;
+export const TOKEN_SUMS_SQL = `
+  SUM(COALESCE(json_extract(usage,'$.prompt_tokens'),0)) AS promptTokens,
+  SUM(COALESCE(json_extract(usage,'$.completion_tokens'),0)) AS completionTokens,
+  SUM(COALESCE(json_extract(usage,'$.total_tokens'),0)) AS totalTokens`;
 
-  const ensureAgentStats = (agentId: string) => {
-    const normalizedAgentId = agentId || defaultAgentId;
-    if (!statsMap.has(normalizedAgentId)) {
-      statsMap.set(normalizedAgentId, {
-        agentId: normalizedAgentId,
-        totalSessions: 0,
-        totalMessages: 0,
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
-        totalRuns: 0,
-        completedRuns: 0,
-        failedRuns: 0,
-        cancelledRuns: 0,
-        waitingApprovalRuns: 0,
-        approvalRequests: 0,
-        approvalApproved: 0,
-        toolCalls: 0,
-        successfulToolCalls: 0
-      });
-    }
-    return statsMap.get(normalizedAgentId)!;
-  };
-
-  for (const session of sessions) {
-    ensureAgentStats(session.agent_id || defaultAgentId).totalSessions += 1;
-  }
-
-  for (const message of messages) {
-    const agentId = sessionAgentMap.get(message.session_id);
-    if (!agentId || !isVisibleSessionMessage(message)) {
-      continue;
-    }
-
-    const stat = ensureAgentStats(agentId);
-    stat.totalMessages += 1;
-    const usage = parseUsage(message.usage);
-    if (!usage) {
-      continue;
-    }
-
-    stat.promptTokens += usage.promptTokens;
-    stat.completionTokens += usage.completionTokens;
-    stat.totalTokens += usage.totalTokens;
-  }
-
-  for (const run of runs) {
-    const stat = ensureAgentStats(run.agent_id || defaultAgentId);
-    stat.totalRuns += 1;
-    if (run.status === 'completed') {
-      stat.completedRuns += 1;
-    } else if (run.status === 'failed') {
-      stat.failedRuns += 1;
-    } else if (run.status === 'cancelled') {
-      stat.cancelledRuns += 1;
-    } else if (run.status === 'waiting_approval') {
-      stat.waitingApprovalRuns += 1;
-    }
-  }
-
-  for (const approval of approvals) {
-    const agentId = runAgentMap.get(approval.run_id);
-    if (!agentId) {
-      continue;
-    }
-
-    const stat = ensureAgentStats(agentId);
-    stat.approvalRequests += 1;
-    if (approval.status === 'approved') {
-      stat.approvalApproved += 1;
-    }
-  }
-
-  for (const toolCall of toolCalls) {
-    const agentId = runAgentMap.get(toolCall.run_id);
-    if (!agentId) {
-      continue;
-    }
-
-    const stat = ensureAgentStats(agentId);
-    stat.toolCalls += 1;
-    if (toolCall.status === 'success') {
-      stat.successfulToolCalls += 1;
-    }
-  }
-
-  return Array.from(statsMap.values());
+export function queryAgentStats(db: Database.Database, defaultAgentId: string): AgentStats[] {
+  // Separate each one-to-many relation before joining to avoid multiplying counters.
+  return db.prepare(`
+    WITH owned AS (
+      SELECT id, COALESCE(NULLIF(agent_id,''), @fallback) AS agentId FROM sessions
+    ), countedRuns AS (
+      SELECT id, COALESCE(NULLIF(agent_id,''), @fallback) AS agentId, status
+      FROM runs WHERE id NOT LIKE 'fork:%'
+    ), agents AS (
+      SELECT agentId FROM owned UNION SELECT agentId FROM countedRuns
+    ), messagesByAgent AS (
+      SELECT agentId, SUM(isMessage) AS totalMessages, ${TOKEN_SUMS_SQL}
+      FROM (
+        SELECT agentId, 1 AS isMessage, CASE WHEN json_valid(usage) THEN usage ELSE '{}' END AS usage
+        FROM messages JOIN owned ON owned.id = messages.session_id
+        WHERE ${VISIBLE_CONTENT_SQL} AND (role='user' OR (role='assistant' AND
+          CASE WHEN json_valid(tool_calls) THEN COALESCE(json_array_length(tool_calls),0)=0
+               ELSE trim(COALESCE(tool_calls,''))='' END))
+        UNION ALL
+        SELECT agentId, 0, CASE WHEN json_valid(usage) THEN usage ELSE '{}' END
+        FROM auxiliary_usage JOIN owned ON owned.id = auxiliary_usage.session_id
+      ) GROUP BY agentId
+    ), runsByAgent AS (
+      SELECT agentId, COUNT(*) AS totalRuns, SUM(status='completed') AS completedRuns,
+        SUM(status='failed') AS failedRuns, SUM(status='cancelled') AS cancelledRuns,
+        SUM(status='waiting_approval') AS waitingApprovalRuns FROM countedRuns GROUP BY agentId
+    ), approvals AS (
+      SELECT agentId, COUNT(*) AS approvalRequests, SUM(a.status='approved') AS approvalApproved
+      FROM approval_records a JOIN countedRuns r ON r.id=a.run_id GROUP BY agentId
+    ), tools AS (
+      SELECT agentId, COUNT(*) AS toolCalls, SUM(t.status='success') AS successfulToolCalls
+      FROM tool_call_records t JOIN countedRuns r ON r.id=t.run_id GROUP BY agentId
+    )
+    SELECT agentId, COALESCE(totalSessions,0) AS totalSessions, COALESCE(totalMessages,0) AS totalMessages,
+      COALESCE(promptTokens,0) AS promptTokens, COALESCE(completionTokens,0) AS completionTokens,
+      COALESCE(totalTokens,0) AS totalTokens, COALESCE(totalRuns,0) AS totalRuns,
+      COALESCE(completedRuns,0) AS completedRuns, COALESCE(failedRuns,0) AS failedRuns,
+      COALESCE(cancelledRuns,0) AS cancelledRuns, COALESCE(waitingApprovalRuns,0) AS waitingApprovalRuns,
+      COALESCE(approvalRequests,0) AS approvalRequests, COALESCE(approvalApproved,0) AS approvalApproved,
+      COALESCE(toolCalls,0) AS toolCalls, COALESCE(successfulToolCalls,0) AS successfulToolCalls
+    FROM agents LEFT JOIN (SELECT agentId, COUNT(*) AS totalSessions FROM owned GROUP BY agentId) USING(agentId)
+      LEFT JOIN messagesByAgent USING(agentId) LEFT JOIN runsByAgent USING(agentId)
+      LEFT JOIN approvals USING(agentId) LEFT JOIN tools USING(agentId)
+  `).all({ fallback: defaultAgentId }) as AgentStats[];
 }
 
 export function mapMonitoringRows(

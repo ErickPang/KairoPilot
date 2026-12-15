@@ -1,3 +1,9 @@
+import type { SkillSummary, SkillsRegistryEntry } from './skillContracts'
+import type { PluginRegistryEntry } from './pluginContracts'
+
+export * from './skillContracts'
+export * from './pluginContracts'
+
 export type ProviderType = 'openai' | 'openrouter' | 'ollama' | 'anthropic' | 'deepseek' | 'zhipu' | 'kimi' | 'qianwen' | 'custom'
 
 export interface OllamaModelInfo {
@@ -20,10 +26,14 @@ export interface OllamaListModelsResult {
   models: OllamaModelInfo[]
 }
 
+export type ModelCapabilityState = 'unknown' | 'supported' | 'unsupported'
+export interface ModelCapabilities { images: ModelCapabilityState; tools: ModelCapabilityState }
+
 export interface ModelOption {
   id: string
   name: string
   contextWindowTokens?: number
+  capabilities?: ModelCapabilities
 }
 
 export interface ProviderConfig {
@@ -45,6 +55,7 @@ export interface ModelConfig {
   model: string
   availableModels?: ModelOption[]
   contextWindowTokens?: number
+  capabilities?: ModelCapabilities
 }
 
 export type ProviderProtocol = 'openai-compatible' | 'native'
@@ -76,8 +87,8 @@ export type ExecutionProfile =
 export type RiskLevel = 'low' | 'medium' | 'high' | 'critical'
 
 export type ApprovalMode = 'never' | 'on_write' | 'on_external' | 'always'
-export type ApprovalDecisionScope = 'once' | 'session'
-export interface SessionApprovalScope { kind: 'tool' | 'origin' | 'directory' | 'command'; target: string }
+export type ApprovalDecisionScope = 'once' | 'session' | 'session_network_read'
+export interface SessionApprovalScope { kind: 'tool' | 'origin' | 'network' | 'directory' | 'command'; target: string }
 
 export type EnvironmentScope = 'workspace' | 'allowed_paths' | 'isolated_env'
 
@@ -103,6 +114,8 @@ export interface AgentPermissionConfig {
   shell: {
     enabled: boolean
     allowedCommands: string[]
+    backgroundTimeoutMs?: number
+    processIsolation?: 'off' | 'workspace_write'
   }
 }
 
@@ -352,7 +365,7 @@ export interface AgentChatRequest {
 }
 
 export type RuntimeUpdateEvent = { agentId?: string; sessionId?: string; callId?: string } & (
-  | { type: 'assistant-message'; runId: string; stepId: string; content: string; phase: 'commentary' | 'draft' }
+  | { type: 'assistant-message'; runId: string; stepId: string; content: string; phase: 'commentary' | 'draft'; status?: 'completed' | 'failed' | 'cancelled' | 'paused' }
   | { type: 'session-title-updated'; runId: string; title: string }
   | {type:'queue-dispatched';runId:string;queueId:string;content:string;attachments?:ChatAttachment[];references?:ContextReference[]}
   | { type: 'draft-accepted'; runId: string; revision: number; referenceIds: string[]; attachmentIds: string[] }
@@ -474,6 +487,7 @@ export type QuitDraftFailureReason = 'conflict' | 'save_failed' | 'preparation_p
 export type QuitDraftResponse = { id: string; saved: true } | { id: string; saved: false; reason: QuitDraftFailureReason };
 
 export interface SessionSummary extends SessionProjectContext {
+  pinnedAt?: number
   id: string
   title: string
   agentId?: string
@@ -483,6 +497,8 @@ export interface SessionSummary extends SessionProjectContext {
 }
 
 export interface SessionListQuery {
+  hideEmpty?: boolean
+  includeAttention?: boolean
   projectId?: string | null
   filter?: 'open' | 'archived' | 'unread' | 'all'
   search?: string
@@ -493,6 +509,7 @@ export interface SessionListQuery {
 }
 
 export interface SessionListPage {
+  attentionItems?: SessionSummary[]
   items: SessionSummary[]
   total: number
   nextCursor?: { updatedAt: number; id: string }
@@ -549,8 +566,29 @@ export interface TaskDraftInput {
   referenceIds: string[]
   attachmentIds: string[]
 }
+export interface BackgroundJobSnapshot {
+ terminationFailed?: boolean
+ id: string
+ sessionId: string
+ runId: string
+ label: string
+ status: 'running' | 'completed' | 'failed' | 'cancelled'
+ startedAt: number
+ completedAt?: number
+ exitCode?: number
+ error?: string
+}
+export interface BackgroundJobOutput {
+ job: BackgroundJobSnapshot
+ stdout: string
+ stderr: string
+ nextOffset: number
+ truncated: boolean
+}
 
 export interface QueuedTaskMessage {
+ delivery?: 'next_turn' | 'next_step'
+ targetRunId?: string
  id:string
  sessionId:string
  revision:number
@@ -597,6 +635,7 @@ export interface TaskArtifact {
   sessionId: string
   toolCallId: string
   path: string
+  source?: 'registered' | 'file_tool'
   operation: 'created' | 'modified' | 'deleted' | 'written'
   createdAt: number
   beforeHash?: string
@@ -723,408 +762,6 @@ export interface RunContextSummary {
   omittedMessageCount: number
   budget: ContextAssemblyBudget
   createdAt: number
-}
-
-export type SkillScope = 'public' | 'agent'
-
-export interface SkillArgumentDefinition {
-  name: string
-  description: string
-  required: boolean
-  defaultValue?: string
-}
-
-export type SkillExecutionMode = 'inline' | 'fork'
-
-export interface SkillMetadata {
-  name: string
-  description: string
-  version?: string
-  allowedTools: string[]
-  whenToUse: string
-  arguments: SkillArgumentDefinition[]
-  userInvocable: boolean
-  modelInvocable: boolean
-  executionMode: SkillExecutionMode
-}
-
-export interface SkillRecord {
-  id: string
-  scope: SkillScope
-  agentId?: string
-  content: string
-  skillDir: string
-  skillFilePath: string
-  contentHash: string
-  metadata: SkillMetadata
-}
-
-export interface SkillSummary {
-  id: string
-  name: string
-  description: string
-  version?: string
-  allowedTools: string[]
-  whenToUse: string
-  arguments: SkillArgumentDefinition[]
-  userInvocable: boolean
-  modelInvocable: boolean
-  executionMode: SkillExecutionMode
-  content: string
-  source: SkillScope
-  skillDir: string
-  skillFilePath: string
-  removable?: boolean
-  rollbackAvailable?: boolean
-  previousVersion?: string
-}
-
-export interface SkillStoreResource {
-  path: string
-  url?: string
-  content?: string
-  encoding?: 'utf-8' | 'base64'
-}
-
-export interface SkillStoreHttpSource {
-  type: 'http'
-  skillUrl: string
-  files?: SkillStoreResource[]
-}
-
-export interface SkillStoreGithubSource {
-  type: 'github'
-  repo: string
-  path: string
-  ref?: string
-  files?: SkillStoreResource[]
-}
-
-export interface SkillStoreInlineSource {
-  type: 'inline'
-  content: string
-  files?: SkillStoreResource[]
-}
-
-export type SkillStoreSource = SkillStoreHttpSource | SkillStoreGithubSource | SkillStoreInlineSource
-
-export type SkillsRegistrySourceType = 'manifest' | 'claude_marketplace'
-
-export interface SkillStoreEntry {
-  id: string
-  name: string
-  description: string
-  version?: string
-  author?: string
-  icon?: string
-  tags: string[]
-  homepage?: string
-  marketplace?: string
-  registryUrl?: string
-  sourceType?: SkillsRegistrySourceType
-  source: SkillStoreSource
-  installedScopes: string[]
-}
-
-export interface SkillInstallArgs {
-  requestId: string
-}
-
-export interface SkillImportArgs {
-  sourceFile: string
-  scope: string
-}
-
-export interface SkillUninstallArgs {
-  id: string
-  scope: string
-}
-
-export interface SkillRollbackArgs {
-  id: string
-  scope: string
-}
-
-export const SKILL_IMPORT_ERROR = {
-  invalidArchive: 'skills.importError.invalidArchive',
-  invalidArchivePath: 'skills.importError.invalidArchivePath',
-  zipRequired: 'skills.importError.zipRequired',
-  missingSkillFile: 'skills.importError.missingSkillFile',
-  multipleSkillFiles: 'skills.importError.multipleSkillFiles',
-  invalidFilePath: 'skills.importError.invalidFilePath',
-  duplicateSkill: 'skills.importError.duplicateSkill',
-  invalidSkillId: 'skills.importError.invalidSkillId',
-  invalidSkillPackage: 'skills.importError.invalidSkillPackage',
-  symbolicLinksNotSupported: 'skills.importError.symbolicLinksNotSupported',
-  unsupportedFileType: 'skills.importError.unsupportedFileType',
-  extractFailed: 'skills.importError.extractFailed',
-  selectArchiveFailed: 'skills.importError.selectArchiveFailed',
-  unknown: 'skills.importError.unknown'
-} as const
-
-export type SkillImportErrorCode = typeof SKILL_IMPORT_ERROR[keyof typeof SKILL_IMPORT_ERROR]
-
-export interface SkillInstallReviewArgs {
-  id: string
-  scope: string
-  marketplaceQuery?: SkillMarketplaceQuery
-}
-
-export type SkillReviewSeverity = 'low' | 'medium' | 'high'
-
-export interface SkillReviewFinding {
-  id: string
-  severity: SkillReviewSeverity
-  title: string
-  detail: string
-  filePath?: string
-}
-
-export interface SkillInstallReview {
-  requestId: string
-  skillId: string
-  skillName: string
-  scope: string
-  marketplace?: string
-  version?: string
-  author?: string
-  recommendation: 'allow' | 'caution' | 'block'
-  summary: string
-  report: string
-  findings: SkillReviewFinding[]
-  downloadedFiles: number
-  downloadedBytes: number
-  usedSkillVetter: boolean
-  versionDiff?: {
-    fromVersion?: string
-    toVersion?: string
-    fromHash?: string
-    toHash?: string
-  }
-}
-
-export interface SkillsRegistryManifestEntry {
-  type: SkillsRegistrySourceType
-  url: string
-  name?: string
-  enabled?: boolean
-}
-
-export type SkillsRegistryEntry = string | SkillsRegistryManifestEntry
-
-export interface SkillMarketplacePreset {
-  id: string
-  type: SkillsRegistrySourceType
-  name: string
-  url: string
-  homepage?: string
-}
-
-export type SkillMarketplaceQuery =
-  | {
-    kind: 'curated'
-  }
-  | {
-    kind: 'registry'
-    url: string
-  }
-
-export const DEFAULT_SKILL_MARKETPLACE_PRESETS: SkillMarketplacePreset[] = [
-  {
-    id: 'n-skills',
-    type: 'claude_marketplace',
-    name: 'n-skills',
-    url: 'https://raw.githubusercontent.com/numman-ali/n-skills/main/.claude-plugin/marketplace.json',
-    homepage: 'https://github.com/numman-ali/n-skills'
-  },
-  {
-    id: 'claude-skills',
-    type: 'claude_marketplace',
-    name: 'claude-code-skills',
-    url: 'https://raw.githubusercontent.com/alirezarezvani/claude-skills/main/.claude-plugin/marketplace.json',
-    homepage: 'https://github.com/alirezarezvani/claude-skills'
-  }
-]
-
-export interface PluginToolManifest {
-  name: string
-  description: string
-  requiredPermissions?: PluginPermissionRequirement
-  connectionId?: string
-  inputSchema?: Record<string, unknown>
-}
-
-export type PluginConnection = {
-  id: string
-  name: string
-} & ({ transport: 'http'; url: string } | {
-  transport: 'stdio'
-  command: string
-  args: string[]
-  executionMode: 'restricted-local' | 'trusted-local'
-})
-
-export interface PluginPackage {
-  manifest: PluginManifest
-  /** UTF-8 resources owned by this package; never evaluated by the application. */
-  files: Record<string, string>
-}
-
-export interface PluginConnectionState {
-  id: string
-  name: string
-  transport: 'http' | 'stdio'
-  executionMode: 'remote' | 'restricted-local' | 'trusted-local'
-  status: 'disconnected' | 'connected' | 'catalog_changed' | 'unavailable'
-  tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>
-  catalogHash?: string
-}
-
-export interface PluginPermissionRequirement {
-  fileSystem?: {
-    read?: boolean
-    write?: boolean
-    paths?: string[]
-  }
-  network?: {
-    enabled?: boolean
-    domains?: string[]
-  }
-  shell?: {
-    enabled?: boolean
-    commands?: string[]
-  }
-}
-
-export interface PluginCapabilityDeclaration {
-  id: string
-  label: string
-  description?: string
-  riskLevel: RiskLevel
-  requiredPermissions?: PluginPermissionRequirement
-}
-
-export interface PluginManifest {
-  packageVersion?: 1
-  id: string
-  name: string
-  description: string
-  version: string
-  author: string
-  icon?: string
-  engineVersion?: string
-  homepage?: string
-  license?: string
-  checksum?: string
-  signature?: string
-  entry?: string
-  connections?: PluginConnection[]
-  skills?: string[]
-  tools: PluginToolManifest[]
-  capabilities: PluginCapabilityDeclaration[]
-  riskLevel: RiskLevel
-}
-
-export interface PluginRegistryEntry extends PluginManifest {
-  installedAt: number
-  filePath: string
-  scope: string
-  codeHash?: string
-  source?: {
-    type: 'builtin-store' | 'local' | 'registry'
-    id?: string
-    url?: string
-  }
-  enabled?: boolean
-  previousVersion?: PluginRollbackSnapshot
-  runtimeStatus?: 'ready' | 'legacy_blocked' | 'unavailable'
-}
-
-export interface PluginRollbackSnapshot {
-  version: string
-  filePath: string
-  codeHash?: string
-  backedUpAt: number
-  manifest?: PluginManifest
-}
-
-export interface PluginStoreHttpSource {
-  type: 'http'
-  codeUrl: string
-}
-
-export interface PluginStoreInlineSource {
-  type: 'inline'
-  code: string
-}
-
-export type PluginStoreSource = PluginStoreHttpSource | PluginStoreInlineSource | { type: 'package'; package: PluginPackage }
-
-export interface PluginStoreEntry extends PluginManifest {
-  marketplace?: string
-  registryUrl?: string
-  installedScopes: string[]
-  source: PluginStoreSource
-}
-
-export interface PluginInstallReviewArgs {
-  id: string
-  scope: string
-  registryUrl?: string
-}
-
-export interface PluginImportReviewArgs {
-  sourceFile: string
-  scope: string
-}
-
-export interface PluginInstallArgs {
-  requestId: string
-}
-
-export interface PluginUpdateReviewArgs {
-  id: string
-  scope: string
-  registryUrl?: string
-}
-
-export interface PluginRollbackArgs {
-  id: string
-  scope: string
-}
-
-export interface PluginVersionDiff {
-  fromVersion?: string
-  toVersion: string
-  fromHash?: string
-  toHash: string
-  toolChanges: {
-    added: string[]
-    removed: string[]
-    unchanged: string[]
-  }
-  capabilityChanges: {
-    added: string[]
-    removed: string[]
-    unchanged: string[]
-  }
-}
-
-export interface PluginInstallReview {
-  requestId: string
-  pluginId: string
-  pluginName: string
-  scope: string
-  version: string
-  author: string
-  marketplace?: string
-  recommendation: 'allow' | 'caution' | 'block'
-  summary: string
-  findings: SkillReviewFinding[]
-  downloadedBytes: number
-  codeHash: string
-  versionDiff?: PluginVersionDiff
-  operation: 'install' | 'update' | 'import'
 }
 
 export type WebSearchProviderId = 'searxng' | 'tavily' | 'bing' | 'duckduckgo' | 'baidu'
@@ -1337,6 +974,8 @@ export interface ConversationActivity {
 export type ConversationRun = Pick<RunSummary, 'id' | 'status' | 'createdAt' | 'startedAt' | 'updatedAt' | 'completedAt' | 'error'>;
 export type SkillMention = Pick<SkillSummary, 'id' | 'name'>;
 export interface ConversationItem {
+  steering?: boolean
+  inherited?: boolean
   id: string;
   runId: string;
   sequence: number;
@@ -1358,3 +997,6 @@ export interface ConversationNavigationEntry {
   status: RunSummary['status'];
 }
 export interface ConversationNavigationPage { entries: ConversationNavigationEntry[]; before?: number }
+
+export interface ExecutionLimits { maxConcurrent: number; serializeDirectoryWrites: boolean }
+export interface StorageCleanupPreview { retentionDays:number; databaseBytes:number; snapshotCount:number; snapshotBytes:number; reclaimableBytes:number; candidateCount:number; token:string }

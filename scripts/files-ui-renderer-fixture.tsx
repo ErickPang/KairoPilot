@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FileBrowser } from '../src/renderer/components/FileBrowser';
 import { FilePreview } from '../src/renderer/components/FilePreview';
@@ -17,7 +17,10 @@ window.setTimeout = ((callback: TimerHandler, delay?: number, ...args: unknown[]
   timers.set(id, () => { if (typeof callback === 'function') callback(...args); });
   return id;
 }) as typeof window.setTimeout;
-window.clearTimeout = (id?: number) => { timers.delete(id!); nativeClearTimeout(id); };
+window.clearTimeout = (id) => {
+  if (typeof id === 'number' && timers.delete(id)) return;
+  nativeClearTimeout(id);
+};
 const fixture = {
   count: (key: string) => pending.get(key)?.length || 0,
   settle(key: string, value: unknown, error?: string) {
@@ -31,8 +34,9 @@ const fixture = {
 Object.assign(window, { fileFixture: fixture });
 window.kairo = {
   invoke: async (channel: string, input: unknown) => {
+    if (channel === C.systemCancelFileSearch) return;
     if (channel === C.ollamaCheck) return { running: true };
-    const key = channel === C.ollamaPull ? 'pull' : String(input);
+    const key = channel === C.ollamaPull ? 'pull' : channel === C.systemSearchFiles ? `search:${(input as {query: string}).query}` : String(input);
     return new Promise((resolve, reject) => {
       const requests = pending.get(key) || []; requests.push({ resolve, reject }); pending.set(key, requests);
     });

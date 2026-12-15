@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CompositionEvent, KeyboardEvent, RefObject } from 'react';
 import { KAIRO_INVOKE } from '../../shared/ipc';
 import { completeSkill, filterSkillChoices, invocableSkillChoices, skillInput, slashSkillQuery, splitSkillInput } from '../components/skillCompletion';
@@ -47,17 +47,31 @@ export function useSkillCompletion(input: string, setInput: (value: string) => v
       setCaret(node.selectionStart === node.selectionEnd ? node.selectionStart : -1);
     }
   }, [textarea]);
+  // Restore the caret in the same commit as the token edit. A later animation
+  // frame can otherwise interrupt an IME composition that has already started.
+  const pendingEdit = useRef<{ input: string; caret: number }>();
+  useLayoutEffect(() => {
+    const edit = pendingEdit.current;
+    pendingEdit.current = undefined;
+    const node = textarea.current;
+    if (!edit || edit.input !== input || !node || disabled || composition.current) return;
+    node.focus();
+    node.setSelectionRange(edit.caret, edit.caret);
+    setCaret(edit.caret);
+  }, [input, disabled, textarea]);
+
   const choose = (index: number) => {
     if (!query || !choices[index]) return;
     const completed = completeSkill(text, query, choices[index], selected);
+    pendingEdit.current = completed;
     setInput(completed.input);
     setDismissed(queryKey);
-    requestAnimationFrame(() => { textarea.current?.focus(); textarea.current?.setSelectionRange(completed.caret, completed.caret); setCaret(completed.caret); });
   };
   const remove = (index: number) => {
     if (disabled || composition.current) return;
-    setInput(skillInput(selected.filter((_, item) => item !== index), text));
-    requestAnimationFrame(() => { textarea.current?.focus(); textarea.current?.setSelectionRange(0, 0); setCaret(0); });
+    const next = skillInput(selected.filter((_, item) => item !== index), text);
+    pendingEdit.current = { input: next, caret: 0 };
+    setInput(next);
   };
   const setText = (value: string) => {
     if (composition.current) setCompositionText(value);

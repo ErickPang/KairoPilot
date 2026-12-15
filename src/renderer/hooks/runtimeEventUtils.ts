@@ -63,6 +63,7 @@ function patchRunSummary(current: RunSummary | null, update: RuntimeUpdateEvent)
     return {
       ...current,
       status: 'running',
+      error: undefined,
       waitingApprovalId: undefined,
       updatedAt: Date.now()
     };

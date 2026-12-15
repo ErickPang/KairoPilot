@@ -1,5 +1,4 @@
 import {ListDirectoryTool} from '../src/main/core/tools/filesystem';
-import {runActiveAgentChat} from '../src/main/bridge/ipc/agentHandlerService';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {ServerResponse} from 'node:http';
@@ -10,6 +9,7 @@ import {getDb,getSessionById,getLatestRun,getRunSteps} from '../src/main/store/c
 import {saveTaskDraft,getTaskDraft} from '../src/main/services/taskOrganizationService';
 import {withTaskExecution,isTaskExecuting} from '../src/main/services/workbenchExecution';
 import {holdTaskQueue} from '../src/main/services/taskQueueService';
+import {getExecutionLimits, saveExecutionLimits} from '../src/main/services/executionLimits';
 import {insertVerification} from '../src/main/store/workbench';
 const calls=new Map<string,number>();
 export async function batch1Fixture(input:{messages:Array<{role:string;content:string}>},response:ServerResponse){
@@ -21,7 +21,12 @@ export async function batch1Fixture(input:{messages:Array<{role:string;content:s
  const tool=after.find(item=>item.role==='tool');
  response.writeHead(200,{'Content-Type':'text/event-stream'});response.flushHeaders();
  const send=(delta:unknown,reason:string)=>response.write(`data: ${JSON.stringify({id:'batch1-fixture',object:'chat.completion.chunk',created:1,model:'local-a',choices:[{index:0,delta,finish_reason:reason}]})}\n\n`);
- if(goal.includes('B1_STREAM_MARKDOWN')){
+ if(goal.startsWith('B1_ITERATION_LIMIT') && after.filter(item=>item.role==='tool').length < 9) {
+  const index = after.filter(item=>item.role==='tool').length;
+  send({role:'assistant',tool_calls:[{index:0,id:`limit-read-${index}`,type:'function',function:{name:'list_directory',arguments:JSON.stringify({path:goal.split('PATH=')[1]})}}]},'tool_calls');
+ } else if((goal === 'B1_PARALLEL_CLI' || goal === 'B1_PARALLEL_CANCEL') && !tool) {
+  send({role:'assistant',tool_calls:[{index:0,id:'parallel-command',type:'function',function:{name:'execute_command',arguments:JSON.stringify({command:'node',args:['parallel.cjs',goal]})}}]},'tool_calls');
+ } else if(goal.includes('B1_STREAM_MARKDOWN')){
   send({role:'assistant',content:'## 流式排版\n\n- 标题和列表保持原位\n\n```ts\nconst answer = 42;\nconst longValue = "'+'x'.repeat(220)+'";'},'');
   await new Promise(resolve=>setTimeout(resolve,1800));
   send({content:'\n```\n\n'+Array.from({length:20},(_,index)=>`流式验证段落 ${index+1}：保持长回复的阅读和滚动定位。`).join('\n\n')},'stop');
@@ -194,13 +199,8 @@ export async function verifyBatch1(window:BrowserWindow,invokeRaw:(channel:strin
  fs.writeFileSync(path.join(output,'conversation-stopped.png'),(await window.webContents.capturePage()).toPNG());
  await js(`document.querySelector('[data-run-summary=cancelled]').click()`);
  assert(await until(()=>js(`!document.querySelector('.conversation-run[open]')`)),'execution process collapses again without leaving chat');
- const crossSlow=runActiveAgentChat({sessionId:task.id,content:'B1_SLOW_OTHER_TASK'},window.webContents);assert(await until(()=>Boolean(calls.get('B1_SLOW_OTHER_TASK'))),'another task owns the serial execution before queueing');
- await invoke(C.chatSetActiveSession,other.id);await window.loadFile(path.join(output,'index.html'));
- assert(await until(()=>js(`Boolean(document.querySelector('.chat-interface[data-session-id="${other.id}"][data-save-state="saved"] .input-textarea:not(:disabled)'))`)),'other task composer restores its own draft during execution');
- await type('B1_CROSS_TASK_QUEUED');assert(await until(()=>js(`Boolean(document.querySelector('[data-queue-send="true"]:not(:disabled)'))`)),'global running-task state routes another task submission to its queue');
- assert(await js(`!document.querySelector('[data-composer-stop]')`),'viewing another task never offers to stop the background task');
- await js(`document.querySelector('.send-btn').click()`);await crossSlow;
- assert(await until(()=>getSessionById(other.id)!.messages.some(value=>value.role==='user'&&value.content==='B1_CROSS_TASK_QUEUED'))&&await until(()=>getLatestRun(other.id)?.status==='completed'),'queued work in the viewed task waits for the other task and executes with its own identity');
+ await verifyParallelSessions(window,invokeRaw,output,assert);
+ await verifyExecutionLimit(window,invokeRaw,output,assert);
  const deliver=await invoke<SessionSummary>(C.chatCreateSession);const target=path.join(deliver.executionRoot!,'deliverable.md');
  const write=async(content:string)=>{const result=await send(deliver.id,`B1_DELIVER DATA=${JSON.stringify({path:target,content})}`);if(result.status==='waiting_approval')return invoke<AgentRuntimeInvokeResult>(C.agentConfirmResponse,{id:result.approvalId!,approved:true});return result;};
  const old=await write('VERSION_ONE');const latest=await write('VERSION_TWO');assert(old.success&&latest.success,'delivery fixture records two actual file-writing rounds');
@@ -239,4 +239,109 @@ export async function verifyBatch1(window:BrowserWindow,invokeRaw:(channel:strin
  fs.writeFileSync(path.join(output,'batch1-restart.json'),JSON.stringify({sessionId:restart.id,id:pending.item.id,sentId:accepted.item.id,count:getSessionById(restart.id)!.messages.length}));
  assert((await list(restart.id)).length===1,'pending queue is prepared for process-restart recovery');
  assert((getDb().pragma('foreign_key_check') as unknown[]).length===0,'queue operations preserve foreign-key integrity');
+}
+
+export async function verifyParallelSessions(window:BrowserWindow,invokeRaw:(channel:string,...args:unknown[])=>Promise<unknown>,output:string,assert:(ok:unknown,label:string)=>void) {
+ if (!process.env.KAIROPILOT_TEST_ROOT) throw new Error('Parallel fixture requires an isolated data root.');
+ const previous = getExecutionLimits();
+ saveExecutionLimits({...previous, serializeDirectoryWrites:false});
+ try {
+  await checkConcurrentSessions(window,invokeRaw,output,assert);
+ } finally {
+  saveExecutionLimits(previous);
+ }
+}
+
+async function checkConcurrentSessions(window:BrowserWindow,invokeRaw:(channel:string,...args:unknown[])=>Promise<unknown>,output:string,assert:(ok:unknown,label:string)=>void) {
+ const invoke=invokeRaw as <T=unknown>(channel:string,...args:unknown[])=>Promise<T>;
+ const js=(code:string)=>window.webContents.executeJavaScript(code);
+ const until=async(check:()=>boolean|Promise<boolean>)=>{for(let i=0;i<600;i++){if(await check())return true;await new Promise(resolve=>setTimeout(resolve,20));}return false;};
+ const type=async(value:string)=>{await js(`(()=>{const input=document.querySelector('.input-textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event('input',{bubbles:true}));})()`);};
+ const sharedRoot = path.join(output, 'parallel-project');
+ fs.mkdirSync(sharedRoot);
+ fs.writeFileSync(path.join(sharedRoot, 'parallel.cjs'), `const fs = require('node:fs');
+ fs.writeFileSync(process.argv[2] + '.pid', String(process.pid));
+ const deadline = Date.now() + 45000;
+ const timer = setInterval(() => { if (fs.existsSync('finish') || Date.now() >= deadline) { clearInterval(timer); console.log('CLI finished'); } }, 50);`);
+ const project = await invoke<{id:string}>(C.projectCreate, {name:'Parallel',rootPath:sharedRoot});
+ const a = await invoke<SessionSummary>(C.chatCreateSession,{projectId:project.id});
+ // A non-current blank placeholder is hidden in the sidebar until it has content or a title.
+ const b = await invoke<SessionSummary>(C.chatCreateSession,{projectId:project.id,title:'Parallel task B'});
+ const settings = getSessionById(a.id)!.executionSettings!;
+ settings.permissions.policy.approvalMode = 'on_external';
+ getDb().prepare('UPDATE sessions SET execution_settings=? WHERE id=?').run(JSON.stringify(settings),a.id);
+ await invoke(C.chatSetActiveSession,a.id);
+ await window.loadFile(path.join(output,'index.html'));
+ const ready = (id:string) => until(()=>js(`Boolean(document.querySelector('.chat-interface[data-session-id="${id}"][data-save-state="saved"] .input-textarea:not(:disabled)'))`));
+ const switchTo = async(id:string) => {
+  await js(`document.querySelector('.session-item[data-session-id="${id}"]').click()`);
+  assert(await ready(id), 'switch restores the selected parallel session');
+ };
+ const submit = async (message:string) => {
+  await type(message);
+  assert(await until(()=>js(`Boolean(document.querySelector('.send-btn:not([data-composer-stop]):not([data-queue-send]):not(:disabled)'))`)),'idle session can send directly');
+  await js(`document.querySelector('.send-btn').click()`);
+ };
+ const sidebarStatus = (id:string,status:string) => until(async()=>{
+  if (getLatestRun(id)?.status !== status) return false;
+  // Finished and cancelled sessions have no activity badge.
+  const badge = status === 'completed' || status === 'cancelled' ? null : status;
+  return js(`(() => {
+   const row = document.querySelector('.session-item[data-session-id="${id}"]');
+   return !!row && (row.querySelector('[data-session-status]')?.dataset.sessionStatus ?? null) === ${JSON.stringify(badge)};
+  })()`);
+ });
+ assert(await ready(a.id),'parallel project opens its first task');
+ await submit('B1_PARALLEL_CLI');
+ assert(await sidebarStatus(a.id,'waiting_approval'),'sidebar shows task A waiting for approval');
+ await switchTo(b.id);
+ await submit('B1_PARALLEL_BEFORE_APPROVAL');
+ assert(await sidebarStatus(b.id,'completed') && getLatestRun(a.id)?.status==='waiting_approval','B completes while A is waiting for approval');
+ await switchTo(a.id);
+ assert(await until(()=>js(`Boolean(document.querySelector('[data-approval-action=allow]:not(:disabled)'))`)),'A restores its actionable approval card');
+ await js(`document.querySelector('[data-approval-action=allow]').click()`);
+ assert(await until(()=>fs.existsSync(path.join(sharedRoot,'B1_PARALLEL_CLI.pid'))),'approved CLI starts in the shared project');
+ try {
+  await switchTo(b.id);
+  await submit('B1_PARALLEL_WHILE_CLI');
+  assert(await until(()=>js(`document.querySelector('.messages-container')?.textContent.includes('B1_COMPLETED B1_PARALLEL_WHILE_CLI')`)) && getLatestRun(a.id)?.status==='running','B finishes before the CLI in A exits');
+  await submit('B1_PARALLEL_CANCEL');
+  const pidFile = path.join(sharedRoot,'B1_PARALLEL_CANCEL.pid');
+  assert(await until(()=>fs.existsSync(pidFile)),'B starts its own CLI alongside A');
+  const pid = Number(fs.readFileSync(pidFile,'utf8'));
+  assert(await until(()=>js(`Boolean(document.querySelector('[data-composer-stop]:not(:disabled)'))`)),'B exposes its own stop control');
+  await js(`document.querySelector('[data-composer-stop]').click()`);
+  assert(await sidebarStatus(b.id,'cancelled') && getLatestRun(a.id)?.status==='running','cancelling B leaves A running');
+  assert(await until(()=>{
+   try { process.kill(pid,0); return false; }
+   catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+  }),'B’s cancelled CLI exits');
+  await switchTo(a.id);
+  assert(await sidebarStatus(a.id,'running') && await until(()=>js(`Boolean(document.querySelector('[data-composer-stop]'))`)),'switching back recovers the running command');
+ } finally {
+  fs.writeFileSync(path.join(sharedRoot,'finish'),'yes');
+ }
+ assert(await until(()=>js(`document.querySelector('.conversation-final-answer')?.textContent.includes('B1_COMPLETED B1_PARALLEL_CLI')`)) && await sidebarStatus(a.id,'completed'),'returning to A shows its subsequent completion');
+ assert(!getSessionById(a.id)!.messages.some(item=>String(item.content).includes('B1_PARALLEL_WHILE_CLI')),'concurrent transcripts stay separate');
+}
+
+export async function verifyExecutionLimit(window:BrowserWindow,invokeRaw:(channel:string,...args:unknown[])=>Promise<unknown>,output:string,assert:(ok:unknown,label:string)=>void) {
+ const invoke=invokeRaw as <T=unknown>(channel:string,...args:unknown[])=>Promise<T>;
+ const js=(code:string)=>window.webContents.executeJavaScript(code);
+ const until=async(check:()=>boolean|Promise<boolean>)=>{for(let index=0;index<600;index++){if(await check())return true;await new Promise(resolve=>setTimeout(resolve,20));}return false;};
+ const task = await invoke<SessionSummary>(C.chatCreateSession);
+ const request = `B1_ITERATION_LIMIT PATH=${task.executionRoot}`;
+ const started = await invoke<AgentRuntimeInvokeResult>(C.agentChat,{sessionId:task.id,content:request});
+ assert(started.success && started.status==='completed' && calls.get(request)===10,'default execution completes beyond eight model calls without a batch pause');
+ await window.loadFile(path.join(output,'index.html'));
+ assert(await until(()=>js(`document.querySelector('.conversation-final-answer')?.textContent.includes('B1_COMPLETED')`)),'reloading renders the completed answer after a long tool loop');
+ assert(await js(`!document.querySelector('[data-resume-run]') && !document.querySelector('.chat-interface').textContent.includes('已达到本轮执行上限')`),'default execution does not expose an iteration-limit continuation');
+ assert(getLatestRun(task.id)?.id===started.runId && getSessionById(task.id)!.messages.filter(item=>item.role==='user').length===1 && calls.get(request)===10,'long execution keeps one run and does not replay previous tools or input');
+ const planning = await invoke<SessionSummary>(C.chatCreateSession);
+ await invoke(C.chatUpdateTaskSettings,{sessionId:planning.id,workflow:'plan'});
+ const planningRequest = `B1_ITERATION_LIMIT PATH=${planning.executionRoot}`;
+ const planned = await invoke<AgentRuntimeInvokeResult>(C.agentChat,{sessionId:planning.id,content:planningRequest});
+ const plan = await invoke<TaskPlan>(C.taskPlanGet,planning.id);
+ assert(planned.success && plan.status==='pending' && calls.get(planningRequest)===10,'planning investigates beyond eight calls and still requires plan confirmation');
+ await invoke(C.taskPlanReject,{sessionId:planning.id,planId:plan.id,revision:plan.revision});
 }

@@ -153,6 +153,11 @@
 
 :root[data-theme] .workbench-app .sidebar-shell .session-list { background: transparent; border: 0; box-shadow: none; }
 :root[data-theme] .workbench-app .sidebar-shell .session-main { min-width: 0; flex: 1; padding: 0; }
+.workbench-app .sidebar-shell .session-main { display: flex; flex-direction: row; align-items: center; gap: 6px; }
+.workbench-app .session-run-status { flex: none; font-size: 11px; color: var(--text-secondary); }
+.workbench-app .session-run-status[data-session-status="running"],
+.workbench-app .session-run-status[data-session-status="waiting_approval"] { color: var(--accent-color); }
+
 :root[data-theme] .workbench-app .sidebar-shell .session-actions { position: static; right: 7px; top: 9px; display: flex; opacity: 0; pointer-events: none; background: transparent; border-radius: 4px; flex: 0 0 24px; width: 24px; height: 24px; }
 :root[data-theme] .workbench-app .sidebar-shell .session-item.active .session-actions,
 :root[data-theme] .workbench-app .sidebar-shell .session-item:hover .session-actions,
@@ -456,3 +461,54 @@
 .message-skill-text { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 :root[data-theme="dark"] .composer-skill-token { background: #1c2d49; color: #93bdff; }
 :root[data-theme="dark"] .composer-skill-token > button:hover:enabled { background: #293f62; }
+
+/* Projects are the primary navigation; recent conversations are a separate shortcut. */
+:root[data-theme] .workbench-app .session-browser .session-list { display: block; }
+.session-browser .project-section-heading { min-height: 30px; padding: 0 6px 4px 8px; color: var(--muted-fg); font-size: 12px; }
+.session-browser .project-section-heading .workbench-icon-button { opacity: 0; }
+.session-browser .project-section-heading:is(:hover,:focus-within) .workbench-icon-button { opacity: 1; }
+.session-browser .workbench-project-tree { padding-top: 0; }
+.session-browser .project-node { --project-inset: 8px; --project-icon-size: 17px; --project-gap: 9px; }
+.session-browser .project-node-toggle > svg { width: var(--project-icon-size); }
+.session-browser .project-node-row { position: relative; min-height: 32px; margin: 0; }
+:root[data-theme] .workbench-app .session-browser .project-node-toggle { min-height: 32px; padding: 6px var(--project-inset); gap: var(--project-gap); color: var(--text-secondary); font-size: 14px; font-weight: 400; }
+.session-browser .project-node .project-node-row .project-node-actions { position: absolute; right: 3px; pointer-events: none; opacity: 0; }
+.session-browser .project-node .project-node-row:is(:hover,:focus-within) .project-node-actions { opacity: 1; pointer-events: auto; }
+:root[data-theme] .workbench-app .session-browser .project-node-row:is(:hover,:focus-within) .project-node-toggle { padding-right: 60px; }
+:root[data-theme] .workbench-app .session-browser .project-node .session-item { min-height: 32px; margin: 1px 0; padding: 6px 8px 6px 33px; }
+:root[data-theme] .workbench-app .session-browser .project-node:not(.standalone-sessions) .session-item { padding-left: calc(var(--project-inset) + var(--project-icon-size) + var(--project-gap)); }
+:root[data-theme] .workbench-app .session-browser .project-node .session-title { font-size: 12px; }
+.session-browser .project-node .session-title-row { gap: 6px; }
+.session-browser .project-node .session-run-status { flex-shrink: 0; font-size: 10px; }
+.session-browser .project-node .session-item:is(:hover,:focus-within) .session-run-status { padding-right: 23px; }
+:root[data-theme] .workbench-app .session-browser .project-node .session-load-more { width: auto; margin: 2px 0 8px 33px; padding: 4px 0; border: 0; font-size: 11px; }
+.session-browser .recent-sessions { margin-top: 20px; }
+:root[data-theme] .workbench-app .session-browser .recent-sessions-toggle { justify-content: flex-start; gap: 6px; min-height: 30px; padding: 4px 8px; background: transparent; border: 0; color: var(--muted-fg); font-size: 12px; font-weight: 400; }
+.recent-sessions-toggle .is-open { transform: rotate(90deg); }
+.session-browser .recent-sessions > .project-session-list { padding-top: 5px; }
+:root[data-theme] .workbench-app .session-browser .session-item { min-height: 52px; margin: 3px 0; padding: 9px 10px; }
+:root[data-theme] .workbench-app .session-browser .session-main { display: flex; flex: 1; min-width: 0; flex-direction: column; align-items: stretch; gap: 3px; }
+.session-title-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+:root[data-theme] .workbench-app .session-browser .session-title { flex: 1; min-width: 0; font-size: 13px; line-height: 20px; }
+:root[data-theme] .workbench-app .session-browser .session-title.is-unread { font-weight: 600; }
+.session-updated { flex-shrink: 0; color: var(--muted-fg); opacity: .7; font-size: 10px; line-height: 18px; transition: opacity 120ms; }
+.session-subline { display: flex; min-width: 0; align-items: center; gap: 8px; font-size: 11px; line-height: 16px; color: var(--muted-fg); }
+.session-project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; }
+.session-browser .session-subline .session-run-status { margin: 0; font-size: 10px; white-space: nowrap; }
+:root[data-theme] .workbench-app .sidebar-shell.session-browser .session-item .session-actions { position: absolute; top: 7px; right: 5px; opacity: 0; pointer-events: none; }
+:root[data-theme] .workbench-app .sidebar-shell.session-browser .session-item:is(:hover,:focus-within) .session-actions { opacity: 1; pointer-events: auto; background: var(--sidebar-bg); border-radius: 5px; }
+:root[data-theme] .workbench-app .sidebar-shell.session-browser .session-item.active:is(:hover,:focus-within) .session-actions { background: var(--sidebar-accent); }
+.session-browser .session-item:is(:hover,:focus-within) .session-updated { opacity: 0; }
+.session-load-more { display: block; width: calc(100% - 16px); margin: 12px 8px; padding: 8px; background: transparent; border: 1px solid rgba(var(--border-rgb), .55); border-radius: 6px; color: var(--muted-fg); font-size: 12px; }
+.session-load-more:hover { color: var(--foreground); background: var(--sidebar-accent-hover); }
+.session-list-empty { padding: 28px 10px; color: var(--muted-fg); text-align: center; }
+.session-list-empty p { font-size: 13px; margin: 0 0 8px; }
+.session-list-empty small { font-size: 11px; line-height: 1.7; }
+.session-context-menu .session-delete-action { color: var(--danger); }
+.session-pin { flex-shrink: 0; color: var(--muted-fg); }
+.background-jobs-panel { margin: 5px 0; color: var(--muted-fg); font-size: 12px; }
+.background-job-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+.background-job-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.background-job-output pre { max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
+@media (hover: none) { .session-browser .project-section-heading .workbench-icon-button { opacity: 1; } .session-browser .project-node .project-node-row .project-node-actions { opacity: 1; pointer-events: auto; } :root[data-theme] .workbench-app .session-browser .project-node-toggle { padding-right: 60px; } }
+@media (hover: none) { :root[data-theme] .workbench-app .sidebar-shell.session-browser .session-item .session-actions { opacity: 1; pointer-events: auto; } .session-browser .session-updated { margin-right: 18px; } }

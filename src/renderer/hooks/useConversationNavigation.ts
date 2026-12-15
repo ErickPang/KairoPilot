@@ -5,6 +5,12 @@ import { KAIRO_INVOKE } from '../../shared/ipc';
 interface IndexState { sessionId: string | null; entries: ConversationNavigationEntry[]; before?: number }
 
 export function useConversationNavigation(sessionId: string | null, revision: ConversationPage | undefined) {
+  // Draft tokens and tool details are not part of the navigation index.
+  const indexKey = revision && JSON.stringify(revision.rounds.map(({ run, items }) => {
+    const question = items.find(item => item.kind === 'user')?.content;
+    const answer = items.find(item => item.kind === 'final')?.content;
+    return [run.id, run.status, question?.slice(0, 160), answer?.length, answer?.slice(0, 240)];
+  }));
   const [state, setState] = useState<IndexState>({ sessionId, entries: [] });
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -20,7 +26,7 @@ export function useConversationNavigation(sessionId: string | null, revision: Co
     return () => { generation.current = token + 1; };
   }, [sessionId]);
   useEffect(() => {
-    if (!sessionId || !revision) return;
+    if (!sessionId || !indexKey) return;
     let cancelled = false;
     void window.kairo.invoke(KAIRO_INVOKE.chatConversationNavigation, { sessionId }).then(raw => {
       if (cancelled) return;
@@ -32,7 +38,7 @@ export function useConversationNavigation(sessionId: string | null, revision: Co
       setError('');
     }).catch(() => { if (!cancelled) setError('load'); });
     return () => { cancelled = true; };
-  }, [sessionId, revision, retry]);
+  }, [sessionId, indexKey, retry]);
   const current = state.sessionId === sessionId ? state : { sessionId, entries: [] };
   const earlier = async () => {
     if (!sessionId || !current.before || earlierBusy.current) return;

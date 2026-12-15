@@ -15,6 +15,9 @@ function put(runId: string, key: string, kind: ConversationItem['kind'], content
 export function setConversationUser(runId: string, content: string, attachments?: ChatAttachment[], references?: ContextReference[], skillMentions?: SkillMention[]) {
   put(runId, 'user', 'user', content, 'completed', undefined, { attachments, references, skillMentions });
 }
+export function setConversationSteering(runId: string, id: string, content: string) {
+  put(runId, `steer:${id}`, 'user', content, 'completed', undefined, { steering: true });
+}
 export function recordConversationUpdate(update: RuntimeUpdateEvent) {
   const run = getRunById(update.runId);
   if (!run) return;
@@ -22,7 +25,7 @@ export function recordConversationUpdate(update: RuntimeUpdateEvent) {
   if (!db.prepare('SELECT id FROM conversation_items WHERE id=?').get(`${run.id}:user`)) setConversationUser(run.id, run.userInput);
   if (update.type === 'assistant-delta' || update.type === 'assistant-message') {
     if (!update.content.trim()) return;
-    put(run.id, `message:${update.stepId}`, update.type === 'assistant-message' ? update.phase : 'draft', update.content, update.type === 'assistant-message' ? 'completed' : 'running');
+    put(run.id, `message:${update.stepId}`, update.type === 'assistant-message' ? update.phase : 'draft', update.content, update.type === 'assistant-message' ? update.status ?? 'completed' : 'running');
   } else if (update.type === 'tool-call' || update.type === 'tool-result' || update.type === 'tool-error') {
     const key = `tool:${update.callId || update.stepId}`;
     const previous = db.prepare('SELECT details FROM conversation_items WHERE id=?').get(`${run.id}:${key}`) as { details: string | null } | undefined;

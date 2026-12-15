@@ -1,3 +1,4 @@
+import {ResourceSettings} from './ResourceSettings';
 import {Select} from '../Select';
 import {ProjectMemorySettings} from '../ProjectMemoryPanel';
 import { useEffect,useState,useRef } from 'react';
@@ -22,10 +23,12 @@ export function WorkbenchSettings({config,models,section,onSave}:Props) {
         <label className="workbench-checkbox"><input type="checkbox" checked={draft.permissions.fileSystem.read} onChange={event=>patchPermissions({fileSystem:{...draft.permissions.fileSystem,read:event.target.checked}})}/>{t('workbench.allowRead')}</label>
         <label className="workbench-checkbox"><input type="checkbox" checked={draft.permissions.fileSystem.write} onChange={event=>patchPermissions({fileSystem:{...draft.permissions.fileSystem,write:event.target.checked}})}/>{t('workbench.allowWrite')}</label>
         <label className="workbench-checkbox"><input type="checkbox" checked={draft.permissions.shell.enabled} onChange={event=>patchPermissions({shell:{...draft.permissions.shell,enabled:event.target.checked}})}/>{t('workbench.allowShell')}</label>
+        <label className="workbench-checkbox"><input type="checkbox" checked={draft.permissions.shell.processIsolation==='workspace_write'} onChange={event=>patchPermissions({shell:{...draft.permissions.shell,processIsolation:event.target.checked?'workspace_write':'off'}})}/>{t('runtime.isolation')}</label><p className="config-subtitle">{t('runtime.isolationHelp')}</p>
         <label className="form-group"><span>{t('workbench.allowedCommands')}</span><textarea className="form-control" value={draft.permissions.shell.allowedCommands.join('\n')} onChange={event=>patchPermissions({shell:{...draft.permissions.shell,allowedCommands:event.target.value.split('\n').map(item=>item.trim()).filter(Boolean)}})}/></label>
         <label className="workbench-checkbox"><input type="checkbox" checked={draft.permissions.network.enabled} onChange={event=>patchPermissions({network:{...draft.permissions.network,enabled:event.target.checked}})}/>{t('workbench.allowNetwork')}</label>
         <label className="form-group"><span>{t('workbench.allowedDomains')}</span><textarea className="form-control" value={draft.permissions.network.allowedDomains.join('\n')} onChange={event=>patchPermissions({network:{...draft.permissions.network,allowedDomains:event.target.value.split('\n').map(item=>item.trim()).filter(Boolean)}})}/></label>
       </section>
+      <ResourceSettings/>
     </> : <>
       <label className="form-group instruction-editor"><span>AGENTS.md</span><small>{config.instructionPath}</small><textarea className="form-control workbench-rule-input" value={draft.instructions} maxLength={32768} onChange={event=>{setSaved(false);setDraft({...draft,instructions:event.target.value});}}/></label>
       <ProjectMemorySettings/>

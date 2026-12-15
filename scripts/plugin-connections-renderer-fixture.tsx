@@ -1,4 +1,3 @@
-import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { PluginConnectionsPanel } from '../src/renderer/components/PluginConnectionsPanel';
 import { I18nProvider } from '../src/renderer/components/layout/I18nProvider';

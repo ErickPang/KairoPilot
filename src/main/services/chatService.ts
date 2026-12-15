@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import { SESSION_HAS_CONTENT_SQL } from '../store/sessionVisibility';
 import { getOwnedSessionSummary, getActiveSessionSummary, querySessionPage } from '../store/taskPages';
 import { getDb,createSession,deleteSession,getSessionById,setActiveSessionId,updateSessionTitle } from '../store/chat';
 import { contextForProjectSession } from './projectService';
@@ -8,8 +10,20 @@ import {revokePluginConnections} from '../core/plugins/connectionManager';
 export const ACTIVE_AGENT_SESSION_ERROR='Task not found in this workbench.';
 export function getSessionForActiveAgent(sessionId: string) { return getOwnedSessionSummary(undefined,sessionId); }
 export function listActiveAgentSessions() { return querySessionPage(undefined,{filter:'all',limit:100}).items; }
-export function createActiveAgentSession(title: string,projectId?: string) {
-  const session=createSession(title,WORKBENCH_OWNER,{...contextForProjectSession(projectId),executionSettings:newTaskSettings()});
+export function createActiveAgentSession(title: string,projectId?: string,reuseBlank=false) {
+  const context = contextForProjectSession(projectId);
+  const executionSettings = newTaskSettings();
+  if (reuseBlank && title === 'New Chat') {
+    const candidates = getDb().prepare(`SELECT id,execution_root FROM sessions WHERE agent_id=? AND archived_at IS NULL
+      AND project_id IS ? AND execution_settings=? AND NOT ${SESSION_HAS_CONTENT_SQL}
+      ORDER BY updated_at DESC LIMIT 20`).all(WORKBENCH_OWNER, projectId || null, JSON.stringify(executionSettings)) as Array<{id:string;execution_root:string}>;
+    const blank = candidates.find(item => {
+      if (projectId) return item.execution_root === context.executionRoot;
+      try { return Boolean(item.execution_root) && fs.readdirSync(item.execution_root).length === 0; } catch { return false; }
+    });
+    if (blank) { setActiveSessionId(blank.id,WORKBENCH_OWNER); return getSessionById(blank.id)!; }
+  }
+  const session=createSession(title,WORKBENCH_OWNER,{...context,executionSettings});
   if(!projectId)initializeIndependentDirectory(session.id);
   setActiveSessionId(session.id,WORKBENCH_OWNER);return getSessionById(session.id)!;
 }

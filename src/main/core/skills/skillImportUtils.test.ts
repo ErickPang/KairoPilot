@@ -1,9 +1,11 @@
+import { crc32, deflateRawSync } from 'node:zlib'
 import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SKILL_IMPORT_ERROR, SkillMetadata, SkillRecord } from '../../../shared/contracts'
 import {
+  extractImportedSkillArchive,
   copyImportedSkillDirectory,
   importPreparedSkillDirectory,
   resolveImportedSkillDirectory
@@ -35,7 +37,52 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })))
 })
 
+function archiveEntry(name: string, data: Buffer, symlink = false) {
+  const filename = Buffer.from(name)
+  const compressed = deflateRawSync(data)
+  const header = Buffer.alloc(30)
+  header.writeUInt32LE(0x04034b50)
+  header.writeUInt16LE(8, 8)
+  header.writeUInt32LE(crc32(data), 14)
+  header.writeUInt32LE(compressed.length, 18)
+  header.writeUInt32LE(data.length, 22)
+  header.writeUInt16LE(filename.length, 26)
+  const central = Buffer.alloc(46)
+  central.writeUInt32LE(0x02014b50)
+  header.copy(central, 6, 4, 30)
+  if (symlink) central.writeUInt32LE(0xa0000000, 38)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50)
+  end.writeUInt16LE(1, 8)
+  end.writeUInt16LE(1, 10)
+  end.writeUInt32LE(central.length + filename.length, 12)
+  end.writeUInt32LE(header.length + filename.length + compressed.length, 16)
+  return Buffer.concat([header, filename, compressed, central, filename, end])
+}
+
 describe('skillImportUtils', () => {
+  it('extracts binary resources and nested skill files from deflated ZIPs', async () => {
+    const root = await createTempDir()
+    const source = path.join(root, 'skill.zip')
+    for (const [name, data] of [['SKILL.md', Buffer.from('# Demo')], ['图.png', Buffer.from([255, 0, 128])]] as const) {
+      const target = path.join(root, name)
+      await fs.writeFile(source, archiveEntry('demo/' + name, data))
+      await extractImportedSkillArchive(source, target)
+      expect(await fs.readFile(path.join(target, 'demo', name))).toEqual(data)
+      if (name === 'SKILL.md') expect(await resolveImportedSkillDirectory(target)).toBe(await fs.realpath(path.join(target, 'demo')))
+    }
+  })
+
+  it.each(['../outside', '/absolute', 'C:/invalid', 'a\\b', 'symlink', 'different-header', 'a/CON.txt'])('rejects %s before writing', async name => {
+    const root = await createTempDir()
+    const source = path.join(root, 'skill.zip')
+    const bytes = archiveEntry(name, Buffer.from('fixture'), name === 'symlink')
+    if (name === 'different-header') bytes[30] ^= 1
+    await fs.writeFile(source, bytes)
+    await expect(extractImportedSkillArchive(source, path.join(root, 'target'))).rejects.toThrow()
+    expect(await fs.readdir(root)).toEqual(['skill.zip'])
+  })
+
   it('从解压目录中定位唯一的技能目录', async () => {
     const extractionDir = await createTempDir()
     const nestedSkillDir = path.join(extractionDir, 'bundle', 'release-helper')

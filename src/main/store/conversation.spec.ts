@@ -32,6 +32,15 @@ describe('persisted conversation', () => {
   expect(getConversationPage('s').rounds[0].run).not.toHaveProperty('executionContext');
   expect(getConversationPage('s').rounds[0].run).not.toHaveProperty('goal');
  });
+ it('preserves an interrupted attempt separately from a successful retry across reloads', () => {
+  recordConversationUpdate({type:'assistant-delta',runId:'r',stepId:'m',delta:'partial',content:'partial'});
+  recordConversationUpdate({type:'assistant-message',runId:'r',stepId:'m',phase:'commentary',content:'partial',status:'failed'});
+  recordConversationUpdate({type:'assistant-delta',runId:'r',stepId:'m:attempt:2',delta:'answer',content:'answer'});
+  recordConversationUpdate({type:'assistant-response',runId:'r',status:'completed',content:'answer'});
+  expect(getConversationPage('s').rounds[0].items.slice(1).map(item=>[item.content,item.status,item.kind])).toEqual([
+   ['partial','failed','commentary'],['answer','completed','final']
+  ]);
+ });
  it('updates a failed tool once and keeps a retry separate, with task-scoped lazy details', () => {
   recordConversationUpdate({type:'tool-call',runId:'r',callId:'c1',tool:'load_skill',args:{name:'skill'}});
   recordConversationUpdate({type:'tool-error',runId:'r',callId:'c1',tool:'load_skill',error:'bad argument'});

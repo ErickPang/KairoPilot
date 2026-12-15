@@ -1,3 +1,4 @@
+import { ITERATION_LIMIT_REACHED, MODEL_OUTPUT_TRUNCATED } from '../../shared/runLimits';
 import {useEffect,useState,useRef} from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -29,6 +30,7 @@ export function TaskResultsPanel({run,sessionId,onOpenFile,onReference,acceptanc
  },[sessionId,run?.id,run?.status,run?.updatedAt]);
  const delivery=deliveryForRun(results,run?.id);
  const [busy,setBusy]=useState(false);
+ const [artifactPath,setArtifactPath]=useState('');
  const loadEvidence=async<T,>(load:()=>Promise<T>,apply:(value:T)=>void)=>{
   setError('');setBusy(true);const key=viewKey;
   try{const value=await load();if(alive.current&&currentView.current===key)apply(value);}catch(reason){if(alive.current&&currentView.current===key)setError(String(reason));}finally{if(alive.current&&currentView.current===key)setBusy(false);}
@@ -36,7 +38,7 @@ export function TaskResultsPanel({run,sessionId,onOpenFile,onReference,acceptanc
  useEffect(()=>setBusy(false),[viewKey]);
  const renderArtifact=(artifact:TaskArtifact)=><li key={artifact.id} data-delivery-artifact={artifact.id}>
   <strong title={artifact.path}>{artifact.path.split(/[/\\]/).pop()}</strong>
-  <span>{t(`workbench.artifact.${artifact.operation}`)} · {t(`workbench.availability.${artifact.availability||'available'}`)}</span>
+  <span>{artifact.source==='registered'?t('product.registered'):t(`workbench.artifact.${artifact.operation}`)} · {t(`workbench.availability.${artifact.availability||'available'}`)}</span>
   <div className="delivery-actions">
    <button disabled={artifact.availability==='missing'||artifact.availability==='denied'||artifact.operation==='deleted'} onClick={()=>onOpenFile(artifact.path)}>{t('batch1.preview')}</button>
    <button data-delivery-reference disabled={!onReference||artifact.availability==='missing'||artifact.availability==='denied'||artifact.operation==='deleted'} onClick={()=>onReference?.(artifact.path)}>{t('batch1.continueWithArtifact')}</button>
@@ -54,11 +56,13 @@ export function TaskResultsPanel({run,sessionId,onOpenFile,onReference,acceptanc
  </li>;
  return <section className="workbench-results" data-delivery-run={run?.id||''} data-delivery-ready={!isLoading}>
   <h2>{t('batch1.delivery')}</h2>
+  {run&&sessionId&&<form onSubmit={event=>{event.preventDefault();void loadEvidence(async()=>{await window.kairo.invoke(C.artifactRegister,{sessionId,runId:run.id,path:artifactPath});return window.kairo.invoke(C.chatGetTaskResults,sessionId);},setResults);}}><label>{t('product.registerArtifact')}<input className="form-control" value={artifactPath} onChange={event=>setArtifactPath(event.target.value)} placeholder={t('product.artifactPath')}/></label><button disabled={busy||!artifactPath.trim()}>{t('product.registerArtifact')}</button><small>{t('product.artifactHelp')}</small></form>}
+
   {run&&<p className="delivery-goal" title={run.goal}>{run.goal}</p>}
   {isLoading&&<p role="status">{t('common.loading')}</p>}{error&&<p className="workbench-error" role="alert">{error}</p>}
   {!isLoading&&<>
    <p className={`delivery-verification is-${delivery.verificationStatus}`} role="status" data-current-verification={delivery.verificationStatus}>{t(`workbench.currentVerification.${delivery.verificationStatus}`)}</p>
-   {(!run||run.status!=='completed')&&<p className="workbench-result-notice">{t('batch1.runNotCompleted')}{run?.error?` · ${run.error}`:''}</p>}
+   {(!run||run.status!=='completed')&&<p className="workbench-result-notice">{t('batch1.runNotCompleted')}{run?.error && run.error !== ITERATION_LIMIT_REACHED ? ` · ${run.error === MODEL_OUTPUT_TRUNCATED ? t('progress.outputTruncated') : run.error}` : ''}</p>}
    {delivery.unavailableCount>0&&<p className="workbench-error">{t('batch1.changedArtifacts',{count:delivery.unavailableCount})}</p>}
    <section className="delivery-section">
    <h3>{t('workbench.taskArtifacts')} <span className="delivery-count">{delivery.artifacts.length}</span></h3>

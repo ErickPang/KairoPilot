@@ -9,10 +9,10 @@ export function queueBasis(sessionId:string,data:TaskDraftInput){
  return taskPlanFingerprint({sessionId,referenceIds:data.referenceIds,attachmentIds:data.attachmentIds},false);
 }
 function publicMessage(item:store.StoredQueueMessage):QueuedTaskMessage{
- return {id:item.id,sessionId:item.sessionId,revision:item.revision,position:item.position,createdAt:item.createdAt,status:item.status,data:item.data,error:item.error,runId:item.runId};
+ return {id:item.id,sessionId:item.sessionId,revision:item.revision,position:item.position,createdAt:item.createdAt,status:item.status,data:item.data,error:item.error,runId:item.runId,delivery:item.delivery,targetRunId:item.targetRunId};
 }
 export function listTaskQueue(sessionId:string){requireTask(sessionId);return store.queuedMessages(sessionId).map(publicMessage);}
-export function enqueueTaskMessage(sessionId:string,draftRevision:number,data:TaskDraftInput){
+export function enqueueTaskMessage(sessionId:string,draftRevision:number,data:TaskDraftInput,delivery:'next_turn'|'next_step'='next_turn'){
  return getDb().transaction(()=>{
   const task=requireTask(sessionId);if(task.archivedAt)throw new Error('Restore this task before queueing messages.');
   const previous=getDb().prepare('SELECT id FROM task_message_queue WHERE session_id=? AND draft_revision=?').get(sessionId,draftRevision) as {id:string}|undefined;
@@ -21,7 +21,10 @@ export function enqueueTaskMessage(sessionId:string,draftRevision:number,data:Ta
   if(draft.revision!==draftRevision||JSON.stringify(draft.data)!==JSON.stringify(data))throw new Error('DRAFT_CONFLICT: Reload the task draft before queueing.');
   if(!data.input.trim()&&!data.referenceIds.length&&!data.attachmentIds.length)throw new Error('Message is empty.');
   if(store.queuedMessages(sessionId).length>=20)throw new Error('At most 20 pending messages per task.');
-  const item=store.insertQueueMessage({sessionId,draftRevision,data,basis:queueBasis(sessionId,data),status:'queued'});
+  const active = delivery === 'next_step' ? getLatestRun(sessionId) : undefined;
+  if (delivery === 'next_step' && (!active || active.status !== 'running' || active.executionContext?.planId)) throw new Error('Next-step input requires a running direct task. Use the next-turn queue for plans or suspended tasks.');
+  if (delivery === 'next_step' && (data.referenceIds.length || data.attachmentIds.length)) throw new Error('Next-step input supports text. Send attachments and references to the next-turn queue.');
+  const item=store.insertQueueMessage({sessionId,draftRevision,data,basis:queueBasis(sessionId,data),status:'queued',delivery,...(active?{targetRunId:active.id}:{})});
   clearAcceptedDraft(sessionId,draftRevision);return publicMessage(item);
  })();
 }
@@ -40,7 +43,7 @@ export function changeQueuedMessage(sessionId:string,id:string,revision:number,a
   }else if(action==='continue'){
    if(getLatestTaskPlan(sessionId)?.status==='pending')throw new Error('Review or reject the pending plan before continuing the queue.');
    const task=requireTask(sessionId);if(task.archivedAt)throw new Error('Restore this task first.');
-   store.updateQueueMessage(item,{status:'queued',error:undefined,basis:queueBasis(sessionId,item.data)});
+   store.updateQueueMessage(item,{status:'queued',error:undefined,basis:queueBasis(sessionId,item.data),delivery:'next_turn',targetRunId:undefined});
   }else{
    const items=store.queuedMessages(sessionId);const index=items.findIndex(value=>value.id===id);const other=items[index+(action==='up'?-1:1)];
    if(other&&['queued','blocked'].includes(other.status)){store.updateQueueMessage(item,{position:other.position});store.updateQueueMessage(other,{position:item.position});}
@@ -51,9 +54,9 @@ export function changeQueuedMessage(sessionId:string,id:string,revision:number,a
 export function holdTaskQueue(sessionId:string,error:string){
  for(const item of store.queuedMessages(sessionId))if(item.status==='queued')store.updateQueueMessage(item,{status:'blocked',error:redactSensitiveText(error)});
 }
-export function nextTaskQueueMessage(){
- const items=store.queuedMessages();
- return items.find((item,index)=>item.status==='queued'&&!items.slice(0,index).some(previous=>previous.sessionId===item.sessionId));
+export function nextTaskQueueMessage(sessionId: string) {
+ const [first] = store.queuedMessages(sessionId);
+ return first?.status === 'queued' && first.delivery !== 'next_step' ? first : undefined;
 }
 export function claimQueuedMessage(item:store.StoredQueueMessage){
  const task=requireTask(item.sessionId);
@@ -71,6 +74,7 @@ export function queuedRequest(item:store.StoredQueueMessage){
 }
 export function holdQueueAfterRun(sessionId:string){
  const latest=getLatestRun(sessionId);
+ for(const item of store.queuedMessages(sessionId))if(item.delivery==='next_step'&&item.status==='queued')store.updateQueueMessage(item,{status:'blocked',error:'Next-step input was not consumed before the run stopped. Review and continue it as a new turn.'});
  if(latest&&latest.status!=='completed')holdTaskQueue(sessionId,'Previous run did not complete. Review it before continuing the queue.');
  if(getLatestTaskPlan(sessionId)?.status==='pending')holdTaskQueue(sessionId,'A plan awaits confirmation. Review it before continuing the queue.');
 }

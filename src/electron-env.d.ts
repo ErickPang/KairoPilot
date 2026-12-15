@@ -41,6 +41,11 @@ type AgentUpdatePayload = {
 }
 
 interface KairoBridge {
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.storagePreview, retentionDays:number): Promise<import('./shared/contracts').StorageCleanupPreview>;
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.storageClean, input:{retentionDays:number;token:string}): Promise<import('./shared/contracts').StorageCleanupPreview & {deletedCount:number}>;
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.executionLimitsGet): Promise<import('./shared/contracts').ExecutionLimits>;
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.executionLimitsSave, input:import('./shared/contracts').ExecutionLimits): Promise<import('./shared/contracts').ExecutionLimits>;
+  getPathForFile(file: File): string;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.projectMemoryGet, projectId:string): Promise<import('./shared/contracts').ProjectMemoryState>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.projectMemoryRetry, value:{projectId:string;runId:string;revision:number}): Promise<import('./shared/contracts').ProjectMemoryState>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.projectMemoryConfigure, value:{projectId:string;enabled:boolean}): Promise<import('./shared/contracts').ProjectMemoryState>;
@@ -53,7 +58,14 @@ interface KairoBridge {
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.usageOverview, input?:{projectId?:string}): Promise<import('./shared/usageOverview').UsageOverview>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.taskPlanGet, sessionId:string): Promise<import('./shared/contracts').TaskPlan|null>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.taskQueueList, sessionId:string): Promise<import('./shared/contracts').QueuedTaskMessage[]>;
-  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.taskQueueAdd, input:{sessionId:string;draftRevision:number;data:import('./shared/contracts').TaskDraftInput}): Promise<import('./shared/contracts').QueuedTaskMessage>;
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.chatPinSession, input:{sessionId:string;pinned:boolean}): Promise<void>;
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.chatConversationNavigation, input:{sessionId:string;before?:number}): Promise<import('./shared/contracts').ConversationNavigationPage>;
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.chatForkSession, input:{sessionId:string;throughRunId:string}): Promise<import('./shared/contracts').SessionSummary>;
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.projectMove, input:{projectId:string;direction:'up'|'down'}): Promise<void>;
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.backgroundJobsList, sessionId:string): Promise<import('./shared/contracts').BackgroundJobSnapshot[]>;
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.backgroundJobOutput, input:{sessionId:string;jobId:string;offset?:number}): Promise<import('./shared/contracts').BackgroundJobOutput>;
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.backgroundJobStop, input:{sessionId:string;jobId:string}): Promise<import('./shared/contracts').BackgroundJobSnapshot>;
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.taskQueueAdd, input:{sessionId:string;draftRevision:number;data:import('./shared/contracts').TaskDraftInput;delivery?:'next_turn'|'next_step'}): Promise<import('./shared/contracts').QueuedTaskMessage>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.taskQueueChange, input:{sessionId:string;id:string;revision:number;action:'edit'|'remove'|'up'|'down'|'continue';content?:string}): Promise<import('./shared/contracts').QueuedTaskMessage[]>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.taskPlanEdit, value:{sessionId:string;planId:string;revision:number;body:string}): Promise<import('./shared/contracts').TaskPlan>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.taskPlanReject, value:{sessionId:string;planId:string;revision:number}): Promise<import('./shared/contracts').TaskPlan>;
@@ -65,6 +77,7 @@ interface KairoBridge {
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.chatUpdateTaskSettings, value: {sessionId:string;model?:string;executionProfile?:import('./shared/contracts').ExecutionProfile;rootPath?:string;templateId?:string|null;workflow?:'direct'|'plan';delegation?:'off'|'auto'|'manual';intelligenceBudget?:import('./shared/contracts').IntelligenceBudget}): Promise<import('./shared/contracts').SessionSummary>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.projectUpdateRules, input: {projectId: string; rules: string; memory: string}): Promise<void>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.projectRename, input: { projectId: string; name: string }): Promise<void>;
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.projectDelete, projectId: string): Promise<{ sessionIds: string[]; uploadsCleaned: boolean }>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.projectDetach, projectId: string): Promise<void>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.projectContinue, input: { projectId: string; name: string; rootPath: string }): Promise<import('./shared/contracts').ProjectSummary>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.chatQuerySessions, input?: import('./shared/contracts').SessionListQuery): Promise<import('./shared/contracts').SessionListPage>;
@@ -98,7 +111,7 @@ interface KairoBridge {
     query?: import('./renderer/types').AuditLogQuery | number
   ): Promise<import('./renderer/types').AuditLogQueryResult>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.chatClearAllSessions): Promise<InvokeSuccess>;
-  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.chatCreateSession, input?: string | { title?: string; projectId?: string }): Promise<import('./renderer/types').Session>;
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.chatCreateSession, input?: string | { title?: string; projectId?: string; reuseBlank?: boolean }): Promise<import('./renderer/types').Session>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.chatDeleteSession, sessionId: string): Promise<InvokeSuccess>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.chatGetActiveSession): Promise<import('./renderer/types').Session | null>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.chatGetAgentStats): Promise<import('./renderer/types').AgentStats[]>;

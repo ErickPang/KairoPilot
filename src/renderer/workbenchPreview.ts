@@ -32,6 +32,7 @@ export function installWorkbenchPreview() {
   const emit = (event: RuntimeUpdateEvent) => listeners.forEach((listener) => listener({ ...event, agentId: agent.id, sessionId: activeId }));
   const getSession = () => sessions.find((session) => session.id === activeId)!;
   window.kairo = {
+    getPathForFile: () => '',
     invoke: (async (channel: string, ...args: unknown[]) => {
       const run = runs.get(activeId);
       if (channel === KAIRO_INVOKE.chatConversation) {

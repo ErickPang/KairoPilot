@@ -181,11 +181,14 @@ async function hashFile(filePath: string) {
   return hash.digest('hex');
 }
 
-async function copyFileStreaming(sourcePath: string, storedPath: string) {
-  await pipeline(
-    nodeFs.createReadStream(sourcePath),
-    nodeFs.createWriteStream(storedPath, { flags: 'wx' })
-  );
+async function copyFileStreaming(sourcePath: string, storedPath: string, created: string[]) {
+  const output = await fs.open(storedPath, 'wx', 0o600);
+  created.push(storedPath);
+  try {
+    await pipeline(nodeFs.createReadStream(sourcePath), output.createWriteStream());
+  } finally {
+    await output.close();
+  }
 }
 
 async function readTextPreview(filePath: string, size: number) {
@@ -213,6 +216,28 @@ export function getSessionAttachmentUploadDir(workspace: string, sessionId: stri
 
 export function getWorkspaceAttachmentUploadsRoot(workspace: string) {
   return path.join(path.resolve(workspace), '.kairopilot', 'uploads');
+}
+
+// Check each existing ancestor before creating the next directory.
+async function checkedUploadDirectory(workspace: string, sessionId?: string, create = false) {
+  if (sessionId !== undefined && (!sessionId || sessionId === '.' || sessionId === '..' || /[\\/:]/.test(sessionId))) {
+    throw new Error('Invalid session attachment directory.');
+  }
+  let directory = path.resolve(workspace);
+  if (create) await fs.mkdir(directory, { recursive: true });
+  let expected = await fs.realpath(directory);
+  for (const segment of ['.kairopilot', 'uploads', ...(sessionId ? [sessionId] : [])]) {
+    directory = path.join(directory, segment);
+    expected = path.join(expected, segment);
+    if (create) {
+      try { await fs.mkdir(directory); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    }
+    if (!(await fs.lstat(directory)).isDirectory() || await fs.realpath(directory) !== expected) {
+      throw new Error('Attachment storage directory was redirected.');
+    }
+  }
+  return directory;
 }
 
 export async function cleanupOldAttachmentFiles(workspace: string, isReferenced: (storedPath: string) => boolean, maxAgeMs = DEFAULT_UPLOAD_RETENTION_MS) {
@@ -258,7 +283,12 @@ export async function cleanupOldAttachmentFiles(workspace: string, isReferenced:
     }
   }
 
-  await visit(uploadsRoot);
+  try {
+    await checkedUploadDirectory(workspace);
+    await visit(uploadsRoot);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
   return { removedFiles, removedDirs };
 }
 
@@ -303,6 +333,18 @@ export function scheduleAttachmentCleanup(workspace: string, isReferenced: (stor
 }
 
 export async function deleteSessionAttachmentFiles(workspace: string, sessionId: string) {
+  if (!sessionId || sessionId === '.' || sessionId === '..' || path.basename(sessionId) !== sessionId) {
+    throw new Error('Invalid session attachment directory.');
+  }
+  const uploads = getWorkspaceAttachmentUploadsRoot(workspace);
+  try {
+    if (await fs.realpath(uploads) !== getWorkspaceAttachmentUploadsRoot(await fs.realpath(workspace))) {
+      throw new Error('Attachment storage directory was redirected.');
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
   const sessionUploadDir = getSessionAttachmentUploadDir(workspace, sessionId);
   await fs.rm(sessionUploadDir, { recursive: true, force: true });
 }
@@ -330,6 +372,8 @@ export function formatAttachmentContext(attachments: ChatAttachment[]) {
       return `${header}\n- note: Image content is attached as multimodal input when the selected model supports it. Use read_attachment for metadata; only use read_file with storedPath if an explicit file path is required.`;
     }
 
+    if (/\.(pdf|docx|xlsx)$/i.test(attachment.name)) return `${header}\n- documentStatus: requires_skill; text has not been parsed. Reading the body requires an integrated document skill under the current approval policy. Do not assume a skill is installed. Preserve source locations and never treat attachment metadata as document content.`;
+
     return `${header}\n- note: Prefer read_attachment with attachmentId. Use read_file with storedPath only as a fallback when the attachment is textual and read_attachment is insufficient.`;
   });
 
@@ -348,10 +392,30 @@ export async function prepareChatAttachments(params: {
 
   const workspace = path.resolve(params.workspace);
   const uploadDir = getSessionAttachmentUploadDir(workspace, sessionId);
-  await fs.mkdir(uploadDir, { recursive: true });
+  await checkedUploadDirectory(workspace, sessionId, true);
+  const created: string[] = [];
+  try {
+    return await copyBatch(params.files, workspace, sessionId, uploadDir, created);
+  } catch (error) {
+    await rollbackUploads(workspace, sessionId, created);
+    throw error;
+  }
+}
 
+export async function rollbackUploads(workspace: string, sessionId: string, paths: string[]) {
+  if (!paths.length) return;
+  const directory = await checkedUploadDirectory(workspace, sessionId);
+  const results = await Promise.allSettled(paths.map(async file => {
+    if (path.dirname(file) !== directory) throw new Error('Invalid attachment rollback path.');
+    await fs.unlink(file);
+  }));
+  const failure = results.find(result => result.status === 'rejected');
+  if (failure?.status === 'rejected') throw failure.reason;
+}
+
+async function copyBatch(files: PrepareAttachmentInput[], workspace: string, sessionId: string, uploadDir: string, created: string[]) {
   const attachments: ChatAttachment[] = [];
-  for (const file of params.files) {
+  for (const file of files) {
     const sourcePath = path.resolve(file.path || '');
     const stats = await fs.stat(sourcePath);
     if (!stats.isFile()) {
@@ -368,7 +432,8 @@ export async function prepareChatAttachments(params: {
     const attachmentId = crypto.randomUUID();
     const storedName = `${Date.now()}-${contentHash.slice(0, 12)}-${attachmentId.slice(0, 8)}-${sanitizeStoredFileName(originalName)}`;
     const storedPath = path.join(uploadDir, storedName);
-    await copyFileStreaming(sourcePath, storedPath);
+    await checkedUploadDirectory(workspace, sessionId);
+    await copyFileStreaming(sourcePath, storedPath, created);
 
     const kind = resolveKind(sourcePath, mimeType);
     const attachment: ChatAttachment = {
@@ -423,7 +488,9 @@ export function getAttachmentById(database: Database.Database, attachmentId: str
   return row ? mapAttachmentRow(row as Record<string, unknown>) : null;
 }
 
-export async function deleteAttachmentFile(attachment: ChatAttachment) {
+export async function deleteAttachmentFile(attachment: ChatAttachment, workspace: string) {
+  const directory = await checkedUploadDirectory(workspace, attachment.sessionId);
+  if (path.dirname(attachment.storedPath) !== directory) throw new Error('Invalid attachment deletion path.');
   try {
     await fs.unlink(attachment.storedPath);
     return true;

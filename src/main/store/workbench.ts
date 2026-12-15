@@ -4,6 +4,7 @@ import {readAgentsDirectory} from '../core/instructions/agents';
 import { randomUUID } from 'node:crypto';
 import type { ArtifactDiff, ProjectSummary, TaskArtifact, VerificationRecord } from '../../shared/contracts';
 import { getDb } from './chat';
+import { deleteSessionAttachmentFiles } from './attachments';
 
 function withInstructions(project:ProjectSummary,authorized:boolean):ProjectSummary{
  if(!authorized||!fs.existsSync(project.rootPath)||fs.realpathSync(project.rootPath)!==project.rootPath)return {...project,authorized,rules:''};
@@ -31,6 +32,55 @@ export function insertProject(name: string, rootPath: string, _agentId: string, 
     authorizeProject(project.id);
     return { ...project, authorized: true };
   })();
+}
+
+const UPLOAD_CLEANUP_PREFIX = 'deleted-project-uploads:';
+
+export function deleteProject(projectId: string, workspace: string): string[] {
+  const db = getDb();
+  return db.transaction(() => {
+    const sessions = db.prepare('SELECT id FROM sessions WHERE project_id = ?').all(projectId) as { id: string }[];
+    const sessionIds = sessions.map(session => session.id);
+    if (sessionIds.length) {
+      db.prepare("DELETE FROM app_state WHERE key IN (SELECT 'nav:pin:'||id FROM sessions WHERE project_id=?) OR key IN (SELECT 'fork-origin:'||id FROM sessions WHERE project_id=?)").run(projectId, projectId);
+      // Keep enough information to finish file cleanup after an interrupted quit.
+      db.prepare('INSERT INTO app_state (key, value) VALUES (?, ?)').run(
+        UPLOAD_CLEANUP_PREFIX + projectId, JSON.stringify({ workspace, sessionIds })
+      );
+      db.prepare("DELETE FROM app_state WHERE key GLOB 'active_session_id:*' AND value IN (SELECT id FROM sessions WHERE project_id = ?)").run(projectId);
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit_logs'").get()) {
+        db.prepare(`DELETE FROM audit_logs WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)
+          OR run_id IN (SELECT runs.id FROM runs JOIN sessions ON sessions.id = runs.session_id WHERE sessions.project_id = ?)`).run(projectId, projectId);
+      }
+      db.prepare('DELETE FROM sessions WHERE project_id = ?').run(projectId);
+    }
+    db.prepare('UPDATE projects SET previous_project_id = NULL WHERE previous_project_id = ?').run(projectId);
+    db.prepare('DELETE FROM project_memories WHERE project_id = ?').run(projectId);
+    db.prepare('DELETE FROM project_memory_settings WHERE project_id = ?').run(projectId);
+    db.prepare('DELETE FROM project_authorizations WHERE project_id = ?').run(projectId);
+    db.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
+    return sessionIds;
+  })();
+}
+
+export async function cleanupDeletedProjectUploads(projectId?: string): Promise<boolean> {
+  const db = getDb();
+  const pending = (projectId
+    ? db.prepare('SELECT key,value FROM app_state WHERE key = ?').all(UPLOAD_CLEANUP_PREFIX + projectId)
+    : db.prepare('SELECT key,value FROM app_state WHERE key GLOB ?').all(UPLOAD_CLEANUP_PREFIX + '*')
+  ) as { key: string; value: string }[];
+  let complete = true;
+  for (const item of pending) {
+    try {
+      const { workspace, sessionIds } = JSON.parse(item.value) as { workspace: string; sessionIds: string[] };
+      for (const id of sessionIds) await deleteSessionAttachmentFiles(workspace, id);
+      db.prepare('DELETE FROM app_state WHERE key = ?').run(item.key);
+    } catch {
+      complete = false;
+      console.warn('[Projects] Attachment cleanup pending. It will be retried on startup.');
+    }
+  }
+  return complete;
 }
 
 export function insertArtifact(artifact: Omit<TaskArtifact, 'id' | 'createdAt'>, oldText?: string, newText?: string) {

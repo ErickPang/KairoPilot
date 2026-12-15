@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { requestUrl, withWebRequestPolicy } from './fetch';
+import { fetchHtml, postJson, requestUrl, withWebRequestPolicy } from './fetch';
 
 const allowExample = (url: string) => new URL(url).hostname === 'example.com';
 const redirect = (location: string, status = 302) => new Response(null, {status, headers: {location}});
@@ -7,6 +7,34 @@ const redirect = (location: string, status = 302) => new Response(null, {status,
 afterEach(() => vi.unstubAllGlobals());
 
 describe('web request boundaries', () => {
+  it('times out a stalled body after receiving headers for HTML and JSON', async () => {
+    const cancel = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({ cancel }))));
+    await expect(fetchHtml('https://example.com', 30)).rejects.toThrow('timed out');
+    await expect(postJson('https://example.com', {}, 30)).rejects.toThrow('timed out');
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels the previous body before retry and the final rejected body', async () => {
+    const cancel = vi.fn();
+    const fetch = vi.fn(async () => new Response(new ReadableStream({ cancel }), { status: 503 }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(fetchHtml('https://example.com', 1000)).rejects.toThrow('HTTP 503');
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(cancel.mock.invocationCallOrder[0]).toBeLessThan(fetch.mock.invocationCallOrder[1]);
+  });
+
+  it('propagates external cancellation while the body is being read', async () => {
+    const controller = new AbortController();
+    const cancel = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({ cancel }))));
+    const response = await withWebRequestPolicy(allowExample, controller.signal, () => requestUrl('https://example.com', { timeoutMs: 1000 }));
+    const body = response.text();
+    controller.abort(new Error('cancelled by caller'));
+    await expect(body).rejects.toThrow('cancelled by caller');
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
   it('blocks a redirect before contacting a disallowed target', async () => {
     const fetch = vi.fn().mockResolvedValue(redirect('https://blocked.test/private'));
     vi.stubGlobal('fetch', fetch);

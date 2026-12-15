@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const registeredHandlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>());
@@ -8,6 +9,17 @@ const electronMocks = vi.hoisted(() => ({
   }),
   showOpenDialog: vi.fn()
 }));
+
+const fileSearchMocks = vi.hoisted(() => ({
+  activeSession: vi.fn(), requireSession: vi.fn(), canRead: vi.fn(), search: vi.fn()
+}));
+vi.mock('../../store/taskPages', () => ({getActiveSessionSummary: fileSearchMocks.activeSession}));
+vi.mock('../../services/projectService', () => ({
+  requireActiveSessionPath: (file: string) => file,
+  requireOwnedSession: fileSearchMocks.requireSession,
+  permissionGuardForSession: () => ({checkFileSystem: fileSearchMocks.canRead})
+}));
+vi.mock('../../core/tools/fileSearch', () => ({searchFileNames: fileSearchMocks.search}));
 
 vi.mock('electron', () => ({
   ipcMain: {
@@ -35,7 +47,54 @@ describe('systemHandlers', () => {
     electronMocks.handle.mockClear();
     electronMocks.showOpenDialog.mockReset();
     vi.unstubAllGlobals();
+    fileSearchMocks.activeSession.mockReset().mockReturnValue({id: 'task-a'});
+    fileSearchMocks.requireSession.mockReset().mockReturnValue({id: 'task-a'});
+    fileSearchMocks.canRead.mockReset().mockReturnValue(true);
+    fileSearchMocks.search.mockReset().mockResolvedValue({matches: [], scanTruncated: false, resultsTruncated: false, unreadableDirectories: 0});
     registerSystemHandlers();
+  });
+
+  function searchSender(id: number) {
+    return Object.assign(new EventEmitter(), {id});
+  }
+
+  it('keeps a search bound to its original session when the viewed task changes', async () => {
+    const sender = searchSender(1);
+    const result = {matches: [{name: 'nested/report.pdf', path: '/workspace/nested/report.pdf', isDirectory: false}]};
+    fileSearchMocks.search.mockImplementationOnce(async () => {
+      fileSearchMocks.activeSession.mockReturnValue({id: 'task-b'});
+      return result;
+    });
+    expect(await registeredHandlers.get(KAIRO_INVOKE.systemSearchFiles)?.({sender}, {requestId: 'search-a', rootPath: '/workspace', query: 'report'})).toEqual(result);
+    expect(fileSearchMocks.requireSession).toHaveBeenCalledWith('task-a');
+    expect(fileSearchMocks.search).toHaveBeenCalledWith('/workspace', 'report', expect.any(Function), expect.any(AbortSignal));
+    expect(sender.listenerCount('destroyed')).toBe(0);
+  });
+
+  it('cancels only the search owned by the requesting renderer', async () => {
+    const sender = searchSender(1);
+    fileSearchMocks.search.mockImplementationOnce((_root, _query, _guard, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('Search cancelled.')), {once: true});
+    }));
+    const first = registeredHandlers.get(KAIRO_INVOKE.systemSearchFiles)?.({sender}, {requestId: 'search-a', rootPath: '/workspace', query: 'report'});
+    const rejected = expect(first).rejects.toThrow('Search cancelled');
+    await registeredHandlers.get(KAIRO_INVOKE.systemCancelFileSearch)?.({sender: searchSender(2)}, 'search-a');
+    const signal = fileSearchMocks.search.mock.calls[0][3] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    await registeredHandlers.get(KAIRO_INVOKE.systemCancelFileSearch)?.({sender}, 'search-a');
+    await rejected;
+    expect(signal.aborted).toBe(true);
+    expect(sender.listenerCount('destroyed')).toBe(0);
+  });
+
+  it('rejects unavailable sessions and directories outside the read scope before scanning', async () => {
+    const handler = registeredHandlers.get(KAIRO_INVOKE.systemSearchFiles)!;
+    const input = {requestId: 'search', rootPath: '/workspace', query: 'report'};
+    fileSearchMocks.activeSession.mockReturnValueOnce(null);
+    await expect(handler({sender: searchSender(1)}, input)).rejects.toThrow('Select a task');
+    fileSearchMocks.canRead.mockReturnValueOnce(false);
+    await expect(handler({sender: searchSender(1)}, input)).rejects.toThrow('read permissions');
+    expect(fileSearchMocks.search).not.toHaveBeenCalled();
   });
 
   it('normalizes Ollama pull HTTP failures through ipc result payloads', async () => {

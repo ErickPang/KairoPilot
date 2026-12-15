@@ -93,7 +93,7 @@ export async function drainMemoryJobs() {
         const sourceRun=getRunById(job.runId);
         const modelHash=fingerprint({binding:job.model,provider:model.provider,baseUrl:model.baseUrl,model:model.model});
         if(sourceRun?.executionContext?.modelConfigHash&&sourceRun.executionContext.modelConfigHash!==modelHash)throw new Error('Source model configuration changed; memory extraction skipped.');
-        const llm=createLLMProvider({provider:model.provider||'openai',model:model.model,baseUrl:model.baseUrl,apiKey:model.apiKey,contextWindowTokens:model.contextWindowTokens,maxRetries:0});
+        const llm=createLLMProvider({provider:model.provider||'openai',model:model.model,baseUrl:model.baseUrl,apiKey:model.apiKey,contextWindowTokens:model.contextWindowTokens,capabilities:model.capabilities,maxRetries:0});
         const existing=store.listMemories(job.projectId);
         if(!sourceRun||sourceRun.sessionId!==job.sessionId||requireTask(job.sessionId).projectId!==job.projectId)throw new Error('Memory source no longer exists.');
         const messages=[{role:'system' as const,content:MEMORY_EXTRACTION_PROMPT},{role:'user' as const,content:JSON.stringify({knownTopics:existing.slice(0,32).map(item=>({key:item.key,content:item.content.slice(0,120),status:item.status})),userText:job.input})}];

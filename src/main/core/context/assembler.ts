@@ -1,3 +1,4 @@
+import type { PromptLifecyclePreview } from './promptLifecycle';
 import { ApprovalRecord, ContextAssemblyLayerSummary, RunContextSummary, RunStep, RunSummary } from '../../../shared/contracts';
 import { ChatMessage } from '../llm/types';
 import {buildCompactedHistorySummary,buildSelectedToolResults} from './compactor';
@@ -12,6 +13,7 @@ import {
 /** Context is rebuilt from current inputs; no count-based cache can retain stale instructions. */
 
 export interface ContextAssemblyMetadata {
+  promptLifecycle?: PromptLifecyclePreview;
   activeTaskSummary: string;
   activeSkillsSummary: string;
   availableSkillsSummary: string;
@@ -40,6 +42,7 @@ export interface ContextAssemblyResult {
 }
 
 interface ContextAssemblyInput {
+  promptLifecycle?: PromptLifecyclePreview;
   systemPrompt: string;
   workspace: string;
   memoryWorkspace?: string;
@@ -297,6 +300,7 @@ export function assembleRuntimeContext(input: ContextAssemblyInput): ContextAsse
  const toolTokens=estimateToolTokens(tools);
  const fits=(messages:ChatMessage[])=>estimateMessagesTokens(messages)+toolTokens<=inputLimit;
  const base:ChatMessage[]=[{role:'system',content:input.systemPrompt}];
+ if(input.promptLifecycle)base.push({role:'system',content:input.promptLifecycle.content});
  const activeSkillInstructions=buildActiveSkillInstructions(input.loadedSkills);
  const skillMessage=buildSupportSystemMessage('Loaded skill workflows. Follow higher-priority security, applicable rules and explicit approval requirements.',[{tag:'active_skill_instructions',content:activeSkillInstructions}]);
  if(skillMessage)base.push({role:'system',content:skillMessage});
@@ -337,11 +341,12 @@ export function assembleRuntimeContext(input: ContextAssemblyInput): ContextAsse
  const messages=[...base,...supports.map(item=>item.message),...history];
  const request=assertRequestFits(messages,tools,input.modelContextWindowTokens);
  const layers=[createLayer('base_instructions','基础系统提示','system','应用规则与适用 AGENTS.md，完整保留。',1,input.systemPrompt.length)];
+ if(input.promptLifecycle)layers.push(createLayer('prompt_lifecycle','指令生命周期','system','当前版本、作用域与撤销记录，完整保留。',1,input.promptLifecycle.content.length));
  if(input.pendingApproval)layers.push(createLayer('pending_approval','待处理审批','system','完整批准状态与参数。',1,base[base.length-1].content.length));
  if(skillMessage)layers.push(createLayer('active_skill_instructions','激活技能指令层','support',trimText(activeSkillInstructions,280),1,skillMessage.length));
  for(const support of supports)layers.push(createLayer(support.id,support.title,'support',trimText(support.message.content,280),1,support.message.content.length));
  const historyChars=history.reduce((sum,item)=>sum+item.content.length,0);
  layers.push(createLayer('recent_history','最近对话层','history',`保留 ${history.length} 条，省略 ${omitted.length} 条。工具调用与结果成组保留。`,history.length,historyChars));
  const supportChars=(skillMessage?.length||0)+supports.reduce((sum,item)=>sum+item.message.content.length,0);
- return {messages,metadata:{activeTaskSummary,activeSkillsSummary,availableSkillsSummary,availableToolsSummary,compactedHistorySummary,unresolvedApprovals,selectedToolResults,workspaceRetrieval,memoryDigest,layers,recentMessageCount:history.length,omittedMessageCount:omitted.length,budget:{maxContextChars:inputLimit,systemPromptChars:input.systemPrompt.length,supportChars,recentHistoryChars:historyChars,totalChars:messages.reduce((sum,item)=>sum+item.content.length,0),request}}};
+ return {messages,metadata:{promptLifecycle:input.promptLifecycle,activeTaskSummary,activeSkillsSummary,availableSkillsSummary,availableToolsSummary,compactedHistorySummary,unresolvedApprovals,selectedToolResults,workspaceRetrieval,memoryDigest,layers,recentMessageCount:history.length,omittedMessageCount:omitted.length,budget:{maxContextChars:inputLimit,systemPromptChars:input.systemPrompt.length,supportChars,recentHistoryChars:historyChars,totalChars:messages.reduce((sum,item)=>sum+item.content.length,0),request}}};
 }

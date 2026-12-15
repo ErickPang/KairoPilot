@@ -43,6 +43,7 @@ const SKILL_SESSION_TOOL_NAMES = new Set([
 
 const FILESYSTEM_READ_TOOL_NAMES = new Set([
   'read_file',
+  'register_artifact',
   'list_directory'
 ]);
 

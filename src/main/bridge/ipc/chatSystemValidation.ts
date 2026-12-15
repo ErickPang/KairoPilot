@@ -36,7 +36,7 @@ const AuditLogPageSizeSchema = createPositiveIntegerInputSchema(1000);
 export const SessionIdInputSchema = NonEmptyStringSchema.max(200);
 
 export const CreateSessionTitleInputSchema = z.string().trim().max(300).optional();
-export const CreateSessionInputSchema = z.union([CreateSessionTitleInputSchema, z.object({ title: CreateSessionTitleInputSchema, projectId: NonEmptyStringSchema.max(200).optional() }).strict()]);
+export const CreateSessionInputSchema = z.union([CreateSessionTitleInputSchema, z.object({ title: CreateSessionTitleInputSchema, reuseBlank: z.boolean().optional(), projectId: NonEmptyStringSchema.max(200).optional() }).strict()]);
 
 export const UpdateSessionTitleInputSchema = z.object({
   sessionId: SessionIdInputSchema,
@@ -81,7 +81,7 @@ export const AuditLogQueryInputSchema = z.object({
 export const ApprovalResponseInputSchema = z.object({
   id: NonEmptyStringSchema.max(200),
   approved: z.boolean(),
-  scope: z.enum(['once', 'session']).default('once')
+  scope: z.enum(['once', 'session', 'session_network_read']).default('once')
 }).strict().refine(value => value.approved || value.scope === 'once', 'Denied operations cannot grant conversation permission');
 
 export const PrepareAttachmentInputSchema = z.object({

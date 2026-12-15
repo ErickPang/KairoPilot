@@ -1,4 +1,15 @@
 export const KAIRO_INVOKE = {
+  artifactRegister: 'artifact:register',
+  storagePreview: 'storage:preview',
+  storageClean: 'storage:clean',
+  executionLimitsGet: 'execution:limits-get',
+  executionLimitsSave: 'execution:limits-save',
+  chatPinSession: 'chat:pin-session',
+  chatForkSession: 'chat:fork-session',
+  projectMove: 'project:move',
+  backgroundJobsList: 'background-jobs:list',
+  backgroundJobOutput: 'background-jobs:output',
+  backgroundJobStop: 'background-jobs:stop',
   chatConversation: 'chat:conversation',
   chatConversationNavigation: 'chat:conversation-navigation',
   chatConversationDetails: 'chat:conversation-details',
@@ -25,6 +36,7 @@ export const KAIRO_INVOKE = {
   chatUpdateTaskSettings: 'task:update-settings',
   projectUpdateRules: 'project:update-rules',
   projectRename: 'project:rename',
+  projectDelete: 'project:delete',
   projectDetach: 'project:detach',
   projectContinue: 'project:continue',
   chatQuerySessions: 'chat:query-sessions',
@@ -111,6 +123,8 @@ export const KAIRO_INVOKE = {
   systemSelectFiles: 'system:selectFiles',
   systemSelectDirectory: 'system:selectDirectory',
   systemListDirectory: 'system:listDirectory',
+  systemSearchFiles: 'system:searchFiles',
+  systemCancelFileSearch: 'system:cancelFileSearch',
   systemReadFilePreview: 'system:readFilePreview',
   systemStats: 'system:stats'
 } as const

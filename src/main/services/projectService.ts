@@ -1,30 +1,77 @@
+import { stopProjectMemoryJobs } from './projectMemoryService';
 import {discoverInstructions,renderInstructions,writeAgentsFile} from '../core/instructions/agents';
 import {taskTemplatePrompt} from '../../shared/taskTemplates';
 import type { AgentConfig, RunExecutionContext, SessionProjectContext, SessionSummary } from '../../shared/contracts';
 import { getActiveSessionSummary } from '../store/taskPages';
 import * as store from '../store/workbench';
 import { canonicalDirectory, fingerprint, guardForExecution } from '../core/security/executionContext';
-import { assertWorkbenchIdle, assertNoLiveExecution } from './workbenchExecution';
+import { isTaskBusy, isTaskExecuting } from './workbenchExecution';
+import { getDb } from '../store/chat';
+import path from 'node:path';
 import { getWorkbenchConfig, strictTaskModel, workbenchAgent } from './workbenchConfigService';
 import { requireTask, settingsForTask } from './taskSettingsService';
 import { WORKBENCH_OWNER } from '../store/configWorkbench';
 import {intelligenceBudget} from '../../shared/intelligencePolicy';
 import {revokePluginConnections} from '../core/plugins/connectionManager';
+import { hasProcessJobs } from '../core/tools/processJobs';
 
-export function listActiveProjects() { return store.listProjects(); }
+function projectSessionIds(projectId: string): string[] {
+  const sessions = getDb().prepare('SELECT id FROM sessions WHERE project_id = ?').all(projectId) as Array<{ id: string }>;
+  return sessions.map(session => session.id);
+}
+
+function assertProjectIdle(projectId: string) {
+  if (projectSessionIds(projectId).some(id => isTaskBusy(id) || hasProcessJobs(id))) {
+    throw new Error('Finish or cancel this project’s pending tasks first.');
+  }
+}
+
+function assertProjectInstructionsIdle(projectId: string, rootPath: string) {
+  assertProjectIdle(projectId);
+  const sessions = getDb().prepare('SELECT id, execution_root AS executionRoot FROM sessions WHERE execution_root IS NOT NULL').all() as Array<{ id: string; executionRoot: string }>;
+  for (const session of sessions) {
+    const relative = path.relative(rootPath, session.executionRoot);
+    if ((relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative))) && (isTaskBusy(session.id) || hasProcessJobs(session.id))) {
+      throw new Error('Finish or cancel tasks using this project’s instruction directory first.');
+    }
+  }
+}
+
+export function listActiveProjects() {
+  const projects = store.listProjects();
+  const row = getDb().prepare('SELECT value FROM app_state WHERE key=?').get('nav:project-order') as { value: string } | undefined;
+  try {
+    const order: unknown = row ? JSON.parse(row.value) : [];
+    if (Array.isArray(order) && order.every(id => typeof id === 'string')) return projects.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  } catch { /* A navigation preference cannot make project data inaccessible. */ }
+  return projects;
+}
 export function createActiveProject(name: string, rootPath: string) {
-  assertWorkbenchIdle();
   return store.insertProject(name,canonicalDirectory(rootPath),WORKBENCH_OWNER);
 }
 export function bindActiveProject(projectId: string) {
-  assertWorkbenchIdle(); const project=store.getProject(projectId);
+  assertProjectIdle(projectId); const project=store.getProject(projectId);
   if (!project || canonicalDirectory(project.rootPath)!==project.rootPath) throw new Error('Project directory is unavailable or redirected.');
   store.authorizeProject(projectId); return {...project,authorized:true};
 }
-export function renameActiveProject(projectId: string,name: string) { assertWorkbenchIdle(); if (!store.isProjectAuthorized(projectId)) throw new Error('Authorize the project first.'); store.renameProject(projectId,name); }
-export function detachActiveProject(projectId: string) { assertNoLiveExecution(); store.authorizeProject(projectId,false); revokePluginConnections(); }
+export function renameActiveProject(projectId: string,name: string) { assertProjectIdle(projectId); if (!store.isProjectAuthorized(projectId)) throw new Error('Authorize the project first.'); store.renameProject(projectId,name); }
+export function detachActiveProject(projectId: string) {
+  const sessionIds = projectSessionIds(projectId);
+  if (sessionIds.some(id => isTaskExecuting(id) || hasProcessJobs(id))) throw new Error('Pause or cancel this project’s active tasks and background jobs first.');
+  store.authorizeProject(projectId,false);
+  stopProjectMemoryJobs(projectId);
+  for (const sessionId of sessionIds) revokePluginConnections(sessionId);
+}
+export async function deleteActiveProject(projectId: string) {
+  assertProjectIdle(projectId);
+  const sessionIds = store.deleteProject(projectId, getWorkbenchConfig().managementRoot);
+  stopProjectMemoryJobs(projectId);
+  for (const id of sessionIds) revokePluginConnections(id);
+  const uploadsCleaned = await store.cleanupDeletedProjectUploads(projectId);
+  return { sessionIds, uploadsCleaned };
+}
 export function continueActiveProject(projectId: string,name: string,rootPath: string) {
-  assertWorkbenchIdle(); const project=store.getProject(projectId);
+  const project=store.getProject(projectId);
   if (!project || !store.isProjectAuthorized(projectId)) throw new Error('Authorize the original project first.');
   const root=canonicalDirectory(rootPath); if(root===project.rootPath) throw new Error('Choose another existing directory.');
   return store.insertProject(name,root,WORKBENCH_OWNER,projectId);
@@ -81,9 +128,9 @@ export function requireActiveSessionPath(filePath: string) {
 }
 export { requireTask as requireOwnedSession };
 export function updateProjectRules(projectId: string, rules: string, memory: string) {
-  assertWorkbenchIdle();
   if (!store.isProjectAuthorized(projectId)) throw new Error('Authorize the project first.');
   const project=store.getProject(projectId)!;
+  assertProjectInstructionsIdle(projectId, project.rootPath);
   const name=project.instructionPath?.endsWith('AGENTS.override.md')?'AGENTS.override.md':'AGENTS.md';
   writeAgentsFile(project.rootPath,rules,name);
   store.updateProjectMemory(projectId,memory);

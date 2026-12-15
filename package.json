@@ -8,16 +8,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build && electron-builder",
+    "build": "npm run typecheck && npm run build:modules && electron-builder",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "test": "vitest run",
-    "test:regression": "vitest run .spec.ts",
-    "smoke:native": "node scripts/p0-electron-smoke.mjs --unified",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:regression": "npm test --",
+    "smoke:native": "node scripts/p0-electron-smoke.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && npm run typecheck:scripts",
     "smoke": "node scripts/product-smoke.mjs",
-    "verify": "npm run lint && npm run typecheck && npm test && npm run smoke",
+    "verify": "npm run lint && npm run typecheck && npm test && npm run smoke && npm run build:modules",
     "preview": "vite preview",
-    "postinstall": "install-electron && electron-builder install-app-deps"
+    "postinstall": "install-electron && electron-builder install-app-deps",
+    "typecheck:scripts": "tsc -p tsconfig.scripts.json --noEmit",
+    "build:modules": "vite build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
@@ -57,5 +59,6 @@
   "engines": {
     "node": ">=24",
     "npm": ">=10"
-  }
+  },
+  "packageManager": "npm@11.17.0"
 }

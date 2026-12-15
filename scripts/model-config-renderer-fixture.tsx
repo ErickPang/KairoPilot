@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ConfigPanel } from '../src/renderer/components/ConfigPanel';
 import { I18nProvider } from '../src/renderer/components/layout/I18nProvider';

@@ -2,12 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chatStoreMocks = vi.hoisted(() => ({
   registerPreparedAttachments: vi.fn(),
+  getSessionAttachmentById: vi.fn(),
   isStoredAttachmentReferenced: vi.fn(),
   getSessionById: vi.fn(),
 }));
 
 const attachmentMocks = vi.hoisted(() => ({
   deleteAttachmentFile: vi.fn(),
+  rollbackUploads: vi.fn(),
   getWorkspaceAttachmentUploadsRoot: vi.fn(),
   prepareChatAttachments: vi.fn(),
   scheduleAttachmentCleanup: vi.fn()
@@ -86,6 +88,15 @@ describe('chatAttachmentService', () => {
     }));
   });
 
+  it('rolls back only the new copies if registration fails', async () => {
+    chatStoreMocks.getSessionById.mockReturnValue({ id: 's' });
+    attachmentMocks.prepareChatAttachments.mockResolvedValue([{ storedPath: '/new' }]);
+    chatStoreMocks.registerPreparedAttachments.mockImplementation(() => { throw new Error('db failed'); });
+    await expect(prepareAttachmentsForActiveAgent({ sessionId: 's', files: [{ path: '/source' }] })).rejects.toThrow('db failed');
+    expect(attachmentMocks.rollbackUploads).toHaveBeenCalledWith('/workspace/agent-1', 's', ['/new']);
+    expect(attachmentMocks.scheduleAttachmentCleanup).not.toHaveBeenCalled();
+  });
+
   it('rejects attachment preparation for a missing task', async () => {
     chatStoreMocks.getSessionById.mockReturnValue(null);
 
@@ -94,6 +105,17 @@ describe('chatAttachmentService', () => {
       files: [{ path: '/tmp/note.txt' }]
     })).rejects.toThrow(ACTIVE_AGENT_ATTACHMENT_ERROR);
     expect(attachmentMocks.prepareChatAttachments).not.toHaveBeenCalled();
+  });
+
+  it('rejects an attachment path that differs from the registered copy', async () => {
+    chatStoreMocks.getSessionById.mockReturnValue({ id: 's' });
+    chatStoreMocks.getSessionAttachmentById.mockReturnValue({ storedPath: '/registered' });
+    await expect(deleteAttachmentForActiveSession({
+      sessionId: 's',
+      attachment: { id: 'a', sessionId: 's', name: 'a', kind: 'file', size: 1, mimeType: 'text/plain',
+        contentHash: 'fixture', storedPath: '/other', createdAt: 1 }
+    })).rejects.toThrow(ACTIVE_SESSION_ATTACHMENT_ERROR);
+    expect(attachmentMocks.deleteAttachmentFile).not.toHaveBeenCalled();
   });
 
   it('rejects deleting attachments outside the active session', async () => {

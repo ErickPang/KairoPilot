@@ -14,14 +14,9 @@ concurrency:
 
 jobs:
   verify:
-    name: Node ${{ matrix.node-version }}
+    name: Verify and package Linux
     runs-on: ubuntu-latest
-
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version:
-          - 24.x
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
@@ -30,7 +25,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version-file: .nvmrc
           cache: npm
 
       - name: Install dependencies
@@ -39,26 +34,68 @@ jobs:
       - name: Verify
         run: npm run verify
 
-      - name: Build renderer, main and preload
-        run: npx vite build
+      - name: Package Linux application without publishing
+        run: npx electron-builder --linux --dir --publish never
+
+  windows:
+    name: Windows paths, shell and packaged startup
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Check directory containment and process handling
+        run: npm test -- dataRoot.spec.ts shell.test.ts processTree.test.ts processIsolation.spec.ts realModelConfig.spec.ts
+      - run: npm run build:modules
+      - run: npx electron-builder --win --dir --publish never
+      - name: Check packaged application window and database startup
+        shell: pwsh
+        run: |
+          $exe = Get-Item 'release/*/win-unpacked/KairoPilot.exe' -ErrorAction Stop
+          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $env:USERPROFILE | Out-Null
+          $db = Join-Path $env:USERPROFILE '.kairopilot/kairopilot.db'
+          $app = Start-Process -FilePath $exe.FullName -PassThru
+          try {
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Milliseconds 500
+              $app.Refresh()
+              if ($app.HasExited) { throw "KairoPilot exited during launch ($($app.ExitCode))" }
+              if ($app.MainWindowTitle -eq 'KairoPilot' -and (Test-Path $db) -and $app.Responding) {
+                Write-Host 'Packaged application initialized its database and window.'
+                return
+              }
+            }
+            throw 'Packaged application did not become ready.'
+          } finally {
+            if (!$app.HasExited) { $app.Kill($true); $app.WaitForExit(5000) }
+          }
 
   native-workbench:
     name: Native workbench acceptance
     runs-on: macos-latest
+    timeout-minutes: 35
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 24.x
+          node-version-file: .nvmrc
           cache: npm
       - name: Install dependencies
         run: npm ci
       - name: Build application modules
-        run: npx vite build
+        run: npm run build:modules
       - name: Run isolated native acceptance
         run: npm run smoke:native
+
+      - name: Run product reliability acceptance
+        run: npm run smoke:native -- --product-reliability-only
 
       - name: Upload native acceptance failure evidence
         if: ${{ failure() && env.KAIROPILOT_NATIVE_EVIDENCE != '' }}

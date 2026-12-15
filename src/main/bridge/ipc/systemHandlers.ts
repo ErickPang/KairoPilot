@@ -13,7 +13,10 @@ import {
   SelectFileInputSchema
 } from './chatSystemValidation';
 import { ipcFailure, ipcSuccess } from './ipcResult';
-import { requireActiveSessionPath } from '../../services/projectService';
+import { requireActiveSessionPath, permissionGuardForSession, requireOwnedSession } from '../../services/projectService';
+import { getActiveSessionSummary } from '../../store/taskPages';
+import { searchFileNames } from '../../core/tools/fileSearch';
+import { z } from 'zod';
 
 let previousCpus = os.cpus();
 
@@ -222,6 +225,36 @@ function registerSystemHandlers() {
       return { success: true };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
+    }
+  });
+
+  const searches = new Map<number, { requestId: string; controller: AbortController }>();
+  ipcMain.handle(KAIRO_INVOKE.systemCancelFileSearch, (event, input) => {
+    const requestId = z.string().min(1).max(200).parse(input);
+    const current = searches.get(event.sender.id);
+    if (current?.requestId === requestId) current.controller.abort();
+  });
+  ipcMain.handle(KAIRO_INVOKE.systemSearchFiles, async (event, input) => {
+    const request = z.object({
+      requestId: z.string().min(1).max(200), rootPath: z.string().min(1).max(4000), query: z.string().trim().min(1).max(200)
+    }).strict().parse(input);
+    const session = getActiveSessionSummary(undefined);
+    if (!session) throw new Error('Select a task first.');
+    const guard = permissionGuardForSession(session);
+    if (!path.isAbsolute(request.rootPath) || !guard.checkFileSystem(request.rootPath, 'read')) throw new Error('File search is outside the task’s read permissions.');
+    searches.get(event.sender.id)?.controller.abort();
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    searches.set(event.sender.id, { requestId: request.requestId, controller });
+    event.sender.once('destroyed', cancel);
+    try {
+      const result = await searchFileNames(request.rootPath, request.query, file => guard.checkFileSystem(file, 'read'), controller.signal);
+      controller.signal.throwIfAborted();
+      if (!permissionGuardForSession(requireOwnedSession(session.id)).checkFileSystem(request.rootPath, 'read')) throw new Error('File search permission changed.');
+      return result;
+    } finally {
+      event.sender.removeListener('destroyed', cancel);
+      if (searches.get(event.sender.id)?.controller === controller) searches.delete(event.sender.id);
     }
   });
 

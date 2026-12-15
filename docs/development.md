@@ -8,14 +8,14 @@
 
 ### 环境要求
 
-- Node.js 24+
+- Node.js 24+，用 `nvm use` 选择与 CI 一致的主版本
 - npm 10+
 - [Ollama](https://ollama.com/)（可选，用于本地模型）
 
 ### 安装依赖
 
 ```bash
-npm install
+npm ci
 ```
 
 ### 启动开发环境
@@ -30,7 +30,13 @@ npm run dev
 npm run lint
 ```
 
-### 产品冒烟检查
+`npm run typecheck` 覆盖 `src/`、`scripts/` 下的 TypeScript 与 TSX 文件以及 `vite.config.ts`。单独检查验收脚本可用 `npm run typecheck:scripts`。
+
+`npm test` 与 `npm run test:regression` 默认运行全部 Vitest 测试，保留文件隔离。可用 `npm run test:regression -- shell.test.ts` 筛选文件。
+
+### 静态冒烟检查
+
+仅检查源码、配置和必要资源，不验证运行时行为。
 
 ```bash
 npm run smoke
@@ -42,7 +48,9 @@ npm run smoke
 npm run verify
 ```
 
-CI 会在 push、pull request 与手动触发时运行同一条验证命令，并覆盖 Node.js 24。
+`verify` 依次运行 ESLint、类型检查、全量 Vitest、静态冒烟和 Vite 生产构建，写入 `dist/` 与 `dist-electron/`。仅构建模块可运行 `npm run build:modules`。
+
+CI 在推送、拉取请求和手动触发时使用 Node.js 24。Linux 运行 `verify`，macOS 执行原生验收，Windows 检查路径、进程和 Shell 行为。三个平台都构建未发布的应用目录，Windows 还会启动打包后的应用并检查主窗口和数据库。
 
 ### 构建应用
 
@@ -53,8 +61,7 @@ npm run build
 说明：
 
 - 开发环境基于 Vite + Electron
-- 发布前建议先运行 `npm run verify`，统一覆盖 ESLint、TypeScript、Vitest 与产品冒烟检查
-- 生产构建会先执行 TypeScript 编译与前后端打包，再调用 electron-builder 产出安装包
+- 生产构建先通过 TypeScript 类型检查，再由 Vite 打包，最后调用 electron-builder 产出安装包
 - 当前构建配置已覆盖 macOS、Windows 与 Linux 打包目标
 
 ### 统一工作台原生验收
@@ -64,6 +71,24 @@ npm run smoke:native
 ```
 
 在临时数据目录运行真实 Electron main/preload/renderer，直接创建当前数据库，使用本机模型协议夹具。覆盖新安装、初始化并发、跨任务查看、审批定位、权限撤销、取消与重启；不发送真实项目资料，不调用付费模型。证据目录由命令输出。
+
+定向验收使用 `npm run smoke:native -- <参数>`，每次选择一个模式。
+
+| 参数 | 范围 |
+| --- | --- |
+| `--capabilities-only` | 技能选择、输入法、插件发现与模型上下文限制 |
+| `--bootstrap-only` | 启动与退出 |
+| `--sidebar-only` | 侧栏与任务切换 |
+| `--parallel-only` | 并发会话、独立取消 |
+| `--runtime-only` | 运行、审批、退出与重启恢复 |
+| `--network-approval-only` | 网络审批 |
+| `--priority-only` | 文件界面、并发会话和执行上限 |
+| `--harness-upgrades-only` | 后台命令、写入隔离、分叉与排序 |
+| `--product-reliability-only` | 产品可靠性 |
+| `--conversation-navigation-only` | 会话导航和滚动 |
+| `--ui-polish` | 合成数据下的界面交互 |
+
+**真实模型验收会发送请求，可能产生费用。** `--real-model-runtime` 验证运行时，`--real-model-intelligence` 验证智能任务，后者可附加 `--delegation-only`。两者默认读取 `~/.kairopilot/kairopilot.json`，可通过环境变量 `KAIROPILOT_REAL_MODEL_CONFIG` 指定专用配置文件，相对路径按当前工作目录解析。不要将凭证或配置文件加入版本库。
 
 ## 项目结构
 

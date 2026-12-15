@@ -28,6 +28,18 @@ describe('chatRunService', () => {
 
   });
 
+  it('does not send raw arguments or the internal digest to the renderer', () => {
+    chatStoreMocks.getSessionById.mockReturnValue({ id: 's' });
+    const approval = { args: { token: 'private' }, metadata: { redacted: true, argsDigest: 'internal', redactedArgs: { token: '[REDACTED]' } } };
+    chatStoreMocks.getPendingApproval.mockReturnValue(approval);
+    expect(getPendingApprovalForActiveAgentSession('s')).toEqual({
+      args: approval.metadata.redactedArgs, metadata: { redacted: true, redactedArgs: approval.metadata.redactedArgs }
+    });
+    expect(approval.args.token).toBe('private');
+    chatStoreMocks.getPendingApproval.mockReturnValue({ ...approval, metadata: { redacted: true } });
+    expect(getPendingApprovalForActiveAgentSession('s')?.args).toEqual({});
+  });
+
   it('loads global pending approval through the approval record', () => {
     chatStoreMocks.getPendingApproval.mockReturnValue({
       id: 'approval-1'

@@ -84,8 +84,6 @@ function registerAppShortcuts(getMainWindow: () => BrowserWindow | null) {
 
   if (!registered) {
     console.warn(`[TrayService] Failed to register global shortcut: ${accelerator}`);
-  } else {
-    console.log(`[TrayService] Global shortcut registered: ${accelerator}`);
   }
 }
 
@@ -120,7 +118,6 @@ export function createTrayService(
     });
 
     state.tray = tray;
-    console.log('[TrayService] System tray created');
   } catch (err) {
     console.warn('[TrayService] Failed to create system tray:', err);
   }

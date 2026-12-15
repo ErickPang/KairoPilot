@@ -45,7 +45,7 @@ vi.mock('electron', () => ({
   }
 }));
 
-vi.mock('../../store/chat', () => ({...chatStoreMocks,getDb:()=>({prepare:()=>({all:()=>[{id:'session-2'}]})})}));
+vi.mock('../../store/chat', () => ({...chatStoreMocks,getDb:()=>({prepare:()=>({all:()=>[{id:'session-2'}],get:()=>undefined})})}));
 vi.mock('../../store/taskPages', () => ({ getOwnedSessionSummary: (_agent: string, id: string) => chatStoreMocks.getSessionById(id), getActiveSessionSummary: (agent: string) => chatStoreMocks.getActiveSession(agent) }));
 vi.mock('../../store/attachments', () => attachmentMocks);
 vi.mock('../../store/audit', () => auditMocks);
@@ -68,6 +68,13 @@ describe('chatHandlers', () => {
 
     chatStoreMocks.getUnsettledRunsForAgent.mockReturnValue([]);
     registerChatHandlers();
+  });
+
+  it('does not turn invalid session identifiers into a global approval request', async () => {
+    const handler = registeredHandlers.get(KAIRO_INVOKE.chatGetPendingApproval)!;
+    expect(await handler({}, ' ')).toBeNull();
+    expect(await handler({}, null)).toBeNull();
+    expect(chatStoreMocks.getPendingApproval).not.toHaveBeenCalled();
   });
 
   it('allows title updates for historical tasks in the workbench', async () => {

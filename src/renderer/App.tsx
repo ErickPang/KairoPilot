@@ -3,7 +3,7 @@ import {useTransientScrollbars} from './hooks/useTransientScrollbars';
 import './styles/ui-unification.css';
 import { useQuitDraftProtection } from './hooks/useQuitDraftProtection';
 import type { TaskFilter } from './components/Sidebar';
-import { lazy, Suspense, startTransition, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './App.css'
 import './components/Workbench.css'
 const ConfigPanel = lazy(() => import('./components/ConfigPanel').then((module) => ({ default: module.ConfigPanel })));
@@ -46,6 +46,7 @@ function App() {
     describeProvider,
     fetchModels,
     handleArchiveTask,
+    handleResumeRun,
     handleCancelRun,
     handleConfirm,
     handleCreateSession,
@@ -100,11 +101,11 @@ function App() {
   const previewFilePath = view.previewFilePath || null;
   const setAuxiliaryPanel = useCallback((value: React.SetStateAction<typeof auxiliaryPanel>) => updateView({ auxiliaryPanel: typeof value === 'function' ? value(auxiliaryPanel) : value }), [auxiliaryPanel, updateView]);
   const setPreviewFilePath = useCallback((value: string | null) => updateView({ previewFilePath: value || undefined }), [updateView]);
-  const handleArchiveTaskWithFilter = async (id: string, archived: boolean) => {
+  const handleArchiveTaskWithFilter = useCallback(async (id: string, archived: boolean) => {
     const success = await handleArchiveTask(id, archived);
     if (success && currentTaskKey.current === taskKey && id === activeSessionId) setTaskFilter(archived ? 'archived' : 'open');
     return success;
-  };
+  }, [handleArchiveTask, taskKey, activeSessionId, setTaskFilter]);
   const handleReference = useCallback(async (path: string) => {
     if (!composerRef.current) return;
     try { await composerRef.current.addReference(path); } catch (error) { reportAppError(String(error), 'context_reference'); }
@@ -125,11 +126,6 @@ function App() {
   const workspacePath = activeSession?.executionRoot || sessionContext.latestRun?.executionContext?.executionRoot || activeAgent?.workspace || '';
   const hasPreview = auxiliaryPanel !== null;
   const navigationLocked = isQuitPending || initializing || isProjectPending;
-  const openConfig = (section: string) => {
-    if (navigationLocked) return;
-    setActiveConfigSection(section);
-    handleTabChange('settings');
-  };
   const isMacLike = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
   const shortcutModifierLabel = isMacLike ? '⌘' : 'Ctrl';
   const navigationItems = [
@@ -160,6 +156,12 @@ function App() {
     });
   }, [navigationLocked, setActiveTab]);
 
+  const openConfig = useCallback((section: string) => {
+    if (navigationLocked) return;
+    setActiveConfigSection(section);
+    handleTabChange('settings');
+  }, [navigationLocked, setActiveConfigSection, handleTabChange]);
+  const handleOpenSettings = useCallback(() => openConfig(activeConfigSection), [openConfig, activeConfigSection]);
   const isSettingsPage = activeTab !== 'chat';
   const wasSettingsPage = useRef(false);
   useEffect(() => {
@@ -203,6 +205,12 @@ function App() {
     if (task) await handleSelectSession(task.id);
     else await handleCreateSession(projectId);
   }, [navigationLocked, handleSelectSession, handleCreateSession, setTaskFilter, setSessionSearch]);
+  const handleProjectDeleted = useCallback(async (sessionIds: string[]) => {
+    if (activeSessionId && sessionIds.includes(activeSessionId)) setInput('');
+    await refreshTasks();
+    for (const id of sessionIds) taskViews.current.delete(`${activeAgentId}:${id}`);
+    taskViews.current.flush();
+  }, [activeSessionId, setInput, refreshTasks, taskViews, activeAgentId]);
   const handleProjectError = useCallback((message: string) => reportAppError(message, 'project'), [reportAppError]);
 
   const handleSelectSessionWithReset = useCallback(async (sessionId: string) => {
@@ -300,15 +308,18 @@ function App() {
       return;
     }
 
+    let pendingWidth: number | undefined;
     const handlePointerMove = (event: MouseEvent) => {
       if (resizeTarget === 'preview' && chatWorkspaceRef.current) {
         const bounds = chatWorkspaceRef.current.getBoundingClientRect();
         const nextWidth = Math.max(280, Math.min(720, bounds.right - event.clientX));
-        setPreviewWidth(nextWidth);
+        pendingWidth = nextWidth;
+        chatWorkspaceRef.current.style.setProperty('--preview-width', `${nextWidth}px`);
       }
     };
 
     const handlePointerUp = () => {
+      if (pendingWidth !== undefined) setPreviewWidth(pendingWidth);
       setResizeTarget(null);
     };
 
@@ -316,12 +327,14 @@ function App() {
     document.body.style.userSelect = 'none';
     window.addEventListener('mousemove', handlePointerMove);
     window.addEventListener('mouseup', handlePointerUp);
+    window.addEventListener('blur', handlePointerUp);
 
     return () => {
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
       window.removeEventListener('mousemove', handlePointerMove);
       window.removeEventListener('mouseup', handlePointerUp);
+      window.removeEventListener('blur', handlePointerUp);
     };
   }, [resizeTarget, setPreviewWidth]);
 
@@ -331,8 +344,6 @@ function App() {
     const removeClipboard = window.kairo.on(KAIRO_EVENT.clipboardHint, (rawHint) => {
       const hint = rawHint as { kind: string; preview: string; length: number };
       setClipboardHint(hint);
-      // Auto-dismiss after 8 seconds
-      setTimeout(() => setClipboardHint(null), 8000);
     });
     const removeTrayChat = window.kairo.on(KAIRO_EVENT.trayNewChat, () => {
       handleTabChange('chat' as typeof navigationItems[number]['id']);
@@ -344,6 +355,12 @@ function App() {
     };
   }, [handleCreateSessionWithReset, handleTabChange, setIsSidebarCollapsed]);
 
+  useEffect(() => {
+    if (!clipboardHint) return;
+    const timer = window.setTimeout(() => setClipboardHint(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [clipboardHint]);
+
   const handleSendClipboardHint = useCallback(() => {
     if (!clipboardHint) return;
     setInput((prev) => {
@@ -353,6 +370,21 @@ function App() {
     setClipboardHint(null);
     handleTabChange('chat' as typeof navigationItems[number]['id']);
   }, [clipboardHint, setInput, handleTabChange]);
+
+  const sidebar = useMemo(() => ({
+    projectNavigation: {
+      agentId: activeAgentId, projectId: activeSession?.projectId, disabled: navigationLocked,
+      onDeleted: handleProjectDeleted, onSelect: handleSelectProject, onCreateSession: handleCreateProjectSession,
+      onError: handleProjectError, onBusyChange: setIsProjectPending
+    },
+    sessions, filter: taskFilter, setFilter: setTaskFilter, searchText: sessionSearch, setSearchText: setSessionSearch,
+    handleArchiveTask: handleArchiveTaskWithFilter, activeSessionId, disabled: navigationLocked,
+    handleCreateSession: handleCreateSessionWithReset, handleSelectSession: handleSelectSessionWithReset,
+    handleDeleteSession, handleUpdateSessionTitle, focusSearchToken: focusSessionSearchToken, shortcutModifierLabel
+  }), [activeAgentId, activeSession?.projectId, navigationLocked, handleProjectDeleted, handleSelectProject,
+    handleCreateProjectSession, handleProjectError, sessions, taskFilter, setTaskFilter, sessionSearch,
+    setSessionSearch, handleArchiveTaskWithFilter, activeSessionId, handleCreateSessionWithReset,
+    handleSelectSessionWithReset, handleDeleteSession, handleUpdateSessionTitle, focusSessionSearchToken, shortcutModifierLabel]);
 
   return (
     <div className={`app-container workbench-app ${isSidebarCollapsed && !isSettingsPage ? 'is-navigation-collapsed' : ''} ${isSettingsPage ? 'is-settings-page' : ''}`} data-platform={navigator.platform.startsWith('Mac') ? 'mac' : 'other'} data-quitting={isQuitPending} aria-busy={isQuitPending}>
@@ -370,8 +402,8 @@ function App() {
           </div>
         </>}
       </header>
-      <WorkbenchNavigation collapsed={isSidebarCollapsed} hidden={isSettingsPage} agentId={activeAgentId} name={activeAgentName} disabled={navigationLocked} onTabChange={handleTabChange} onOpenSettings={() => openConfig(activeConfigSection)}
-        sidebar={{ projectNavigation: { agentId: activeAgentId, projectId: activeSession?.projectId, disabled: navigationLocked, onSelect: handleSelectProject, onCreateSession: handleCreateProjectSession, onError: handleProjectError, onBusyChange: setIsProjectPending }, refresh: sessions, filter: taskFilter, setFilter: setTaskFilter, searchText: sessionSearch, setSearchText: setSessionSearch, handleArchiveTask: handleArchiveTaskWithFilter, activeSessionId, disabled: navigationLocked, handleCreateSession: handleCreateSessionWithReset, handleSelectSession: handleSelectSessionWithReset, handleDeleteSession, handleUpdateSessionTitle, focusSearchToken: focusSessionSearchToken, shortcutModifierLabel }}/>
+      <WorkbenchNavigation collapsed={isSidebarCollapsed} hidden={isSettingsPage} agentId={activeAgentId} name={activeAgentName} disabled={navigationLocked} onTabChange={handleTabChange} onOpenSettings={handleOpenSettings}
+        sidebar={sidebar}/>
       {isSettingsPage && <SettingsSidebar activeSection={activeTab === 'settings' ? activeConfigSection : activeTab} disabled={navigationLocked} agentName={activeAgentName} onSelectSection={handleSettingsSection} onBack={() => handleTabChange('chat')} />}
       <div className="workbench-content"><Suspense fallback={<div className="workbench-loading" role="status">{t('workbench.loadingPanel')}</div>}>
         {document.documentElement.dataset.workbenchPreview && <div className="workbench-preview-banner">{t('workbench.preview')}</div>}
@@ -381,7 +413,7 @@ function App() {
           {activeSession?.archivedAt && <div className="workbench-archive-banner"><span>{t('workbench.archivedHint')}</span><button type="button" disabled={navigationLocked} onClick={() => void handleArchiveTaskWithFilter(activeSession.id, false)}>{t('workbench.restoreTask')}</button></div>}
           <div ref={chatWorkspaceRef} className={`chat-workspace ${hasPreview ? 'has-preview' : ''} ${hasPreview && previewExpanded ? 'is-preview-expanded' : ''}`} style={{ ['--preview-width' as string]: `${previewWidth}px` }}>
             <div className="chat-workspace-main">
-              <ChatInterface run={sessionContext.latestRun} onCancelRun={handleCancelRun} approvalRequest={confirmationRequest?.sessionId===activeSessionId?confirmationRequest:null} onApprove={handleConfirm} onDeny={handleDeny} approvalBusy={isRequestPending} canQueue={!navigationLocked&&!isQuitPending&&!activeSession?.archivedAt} taskSettings={activeSession?.executionSettings} onTaskChanged={refreshTasks} isQuitPending={isQuitPending} composerRef={composerRef} onViewReference={handleViewReference} key={`${activeAgentId}:${activeSessionId}`} input={input} setInput={setInput} loading={loading} handleSend={handleSend} models={models} activeAgent={activeAgent} activeModelId={activeAgent?.model || null} focusInputToken={focusChatInputToken} onModelChange={model=>void updateTaskConfig({model})} onOpenModelSettings={() => openConfig('model')} onProfileChange={executionProfile=>void updateTaskConfig({executionProfile})} sessionId={activeSessionId} isRunBlocked={navigationLocked || isRequestPending || sessions.some(item=>['running','waiting_approval','paused'].includes(item.runStatus||'')) || isRunUnsettled(sessionContext.latestRun) || Boolean(activeSession?.archivedAt)} viewKey={taskKey} viewCache={taskViews.current} />
+              <ChatInterface run={sessionContext.latestRun} onResumeRun={handleResumeRun} onCancelRun={handleCancelRun} approvalRequest={confirmationRequest?.sessionId===activeSessionId?confirmationRequest:null} onApprove={handleConfirm} onDeny={handleDeny} approvalBusy={isRequestPending} canQueue={!navigationLocked&&!isQuitPending&&!activeSession?.archivedAt} taskSettings={activeSession?.executionSettings} onTaskChanged={refreshTasks} isQuitPending={isQuitPending} composerRef={composerRef} onViewReference={handleViewReference} key={`${activeAgentId}:${activeSessionId}`} input={input} setInput={setInput} loading={loading} handleSend={handleSend} models={models} activeAgent={activeAgent} activeModelId={activeAgent?.model || null} focusInputToken={focusChatInputToken} onModelChange={model=>void updateTaskConfig({model})} onOpenModelSettings={() => openConfig('model')} onProfileChange={executionProfile=>void updateTaskConfig({executionProfile})} sessionId={activeSessionId} isRunBlocked={navigationLocked || isRequestPending || isRunUnsettled(activeSession?.runStatus ? {status: activeSession.runStatus} : null) || isRunUnsettled(sessionContext.latestRun) || Boolean(activeSession?.archivedAt)} viewKey={taskKey} viewCache={taskViews.current} />
             </div>
             {hasPreview && !previewExpanded && <div className="workspace-divider workspace-divider-preview" onMouseDown={() => setResizeTarget('preview')} />}
             {hasPreview && <aside id="workbench-auxiliary-panel" className="workbench-auxiliary">

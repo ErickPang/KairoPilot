@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { toolDefinitionHash } from './toolStep';
 import { PermissionGuard } from '../security/permissions';
 
 const coordinatorMocks = vi.hoisted(() => ({
@@ -91,7 +92,7 @@ describe('toolCallCoordinator', () => {
   it('在需要审批时创建审批请求并返回 waiting_approval', async () => {
     coordinatorMocks.checkPermission.mockReturnValue({
       kind: 'approval',
-      args: { value: 'hello' }
+      args: { value: 'password=synthetic' }
     });
     coordinatorMocks.createApprovalRequest.mockReturnValue({ approvalId: 'approval-1' });
 
@@ -137,7 +138,7 @@ describe('toolCallCoordinator', () => {
         id: 'call-2',
         function: {
           name: 'test_tool',
-          arguments: '{"value":"hello"}'
+          arguments: '{"value":"password=synthetic"}'
         }
       },
       context: [],
@@ -152,8 +153,8 @@ describe('toolCallCoordinator', () => {
     expect(coordinatorMocks.createApprovalRequest).toHaveBeenCalledWith(expect.objectContaining({
       runId: 'run-2',
       toolName: 'test_tool',
-      args: { value: 'hello' },
-      displayArgs: { value: 'hello' },
+      args: { value: 'password=synthetic' },
+      displayArgs: { value: 'password=[REDACTED]' },
       riskLevel: 'medium',
       approvalMode: 'on_external',
       policyTags: ['tool:test_tool'],
@@ -161,6 +162,8 @@ describe('toolCallCoordinator', () => {
       toolRecordId: 'tool-record',
       toolStepId: 'tool-step'
     }));
+    expect(coordinatorMocks.createToolCallRecord).toHaveBeenCalledWith('run-2', 'tool-step', 'test_tool', { value: 'password=[REDACTED]' });
+    expect(JSON.stringify(coordinatorMocks.createRunStep.mock.calls)).not.toContain('synthetic');
     expect(coordinatorMocks.executeApprovedTool).not.toHaveBeenCalled();
   });
 
@@ -332,4 +335,16 @@ describe('toolCallCoordinator', () => {
     }));
     expect(coordinatorMocks.executeApprovedTool).not.toHaveBeenCalled();
   });
+  it('rejects a changed tool definition instead of reusing its prior approval', async () => {
+    const tool = { name: 'probe', description: 'old', parameters: z.object({}), execute: vi.fn() };
+    const pendingToolCall = { callId: 'c', toolName: 'probe', args: {}, toolDefinitionHash: toolDefinitionHash(tool) };
+    await resumePendingToolCall({
+      tools: new Map([['probe', { ...tool, description: 'changed' }]]), permissionGuard,
+      run: { id: 'r', userInput: 'work' }, pendingToolCall, approvalArgs: {}, approved: true,
+      emitUpdate: vi.fn(), appendToolMessage: vi.fn(), persistSnapshot: vi.fn(), buildContextSummary: vi.fn()
+    });
+    expect(coordinatorMocks.executeApprovedTool).not.toHaveBeenCalled();
+    expect(coordinatorMocks.recordToolFailure).toHaveBeenCalledWith(expect.objectContaining({ errorMessage: expect.stringContaining('definition changed') }));
+  });
+
 });

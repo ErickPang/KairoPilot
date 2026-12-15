@@ -1,4 +1,8 @@
+import { createRegisterArtifactTool } from '../core/tools/artifacts';
 import {createDelegationTool} from '../services/delegationService';
+import { createReadHistoryTool } from '../core/tools/history';
+import { stepInputSource } from '../services/stepInputService';
+import { createJobTools } from '../core/tools/jobs';
 import {createPlanningTools} from '../core/agent/planningTools';
 import {getRunById} from '../store/chat';
 import {sessionApprovalPolicy} from '../store/approvalGrants';
@@ -7,8 +11,6 @@ import {memorySnapshotPrompt} from '../services/projectMemoryService';
 import {requireTask,settingsForTask} from '../services/taskSettingsService';
 import { WORKBENCH_OWNER } from '../store/configWorkbench';
 import path from 'path';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { createHash } from 'crypto';
 import { z } from 'zod';
 import { WebContents } from 'electron';
@@ -26,7 +28,7 @@ import { SUPPORTED_SKILL_SCRIPT_EXTENSIONS } from '../core/security/policyConsta
 import { ReadFileTool, WriteFileTool, ListDirectoryTool, DeleteFileTool } from '../core/tools/filesystem';
 import { createReadAttachmentTool } from '../core/tools/attachments';
 import { toolError, toolOk } from '../core/tools/result';
-import { createExecuteCommandTool } from '../core/tools/shell';
+import { createExecuteCommandTool, runCommandProcess } from '../core/tools/shell';
 import { SystemInfoTool } from '../core/tools/system';
 import { WebSearchTool, FetchWebpageTool, HttpRequestTool } from '../core/tools/web';
 import { createCodebaseTools } from '../core/tools/codebase';
@@ -81,6 +83,7 @@ function createRuntimeSignature(config: ResolvedAgentConfig) {
       provider: model.provider || 'openai',
       baseUrl: model.baseUrl || '',
       contextWindowTokens:model.contextWindowTokens,
+    capabilities:model.capabilities,
     model: model.model || 'gpt-3.5-turbo',
       hasApiKey: Boolean(model.apiKey)
     },
@@ -98,13 +101,14 @@ function createRuntimeSignature(config: ResolvedAgentConfig) {
       },
       shell: {
         enabled: agent.permissions.shell.enabled,
+        processIsolation: agent.permissions.shell.processIsolation,
+        backgroundTimeoutMs: agent.permissions.shell.backgroundTimeoutMs,
         allowedCommands
       }
     }
   });
 }
 
-const execFileAsync = promisify(execFile);
 const SKILL_SCRIPT_MAX_BUFFER_BYTES = 1024 * 1024;
 interface ResolvedAgentConfig {
   agent: AgentConfig;
@@ -520,7 +524,7 @@ function createRunSkillScriptTool(
       scriptPath: z.string().trim().min(1).describe('A relative path to the script inside the skill directory.'),
       args: z.array(z.string()).default([]).describe('Arguments passed to the skill script.')
     }),
-    execute: async (args: Record<string, unknown>) => {
+    execute: async (args: Record<string, unknown>, signal?: AbortSignal) => {
       try {
         const skill = String(args.skill ?? '').trim();
         const scriptPath = String(args.scriptPath ?? '').trim();
@@ -552,12 +556,14 @@ function createRunSkillScriptTool(
         const command = resolveSkillScriptCommand(absoluteScriptPath);
         const shellPolicy = permissionGuard.getShellExecutionPolicy();
         const skillScriptStartedAt = Date.now();
-        const { stdout, stderr } = await execFileAsync(command, [absoluteScriptPath, ...scriptArgs], {
-          cwd: executionWorkspace,
-          maxBuffer: Math.min(shellPolicy.maxBufferBytes, SKILL_SCRIPT_MAX_BUFFER_BYTES),
-          windowsHide: true,
-          timeout: shellPolicy.timeoutMs
-        });
+        const { stdout, stderr, exitCode, error } = await runCommandProcess(command, [absoluteScriptPath, ...scriptArgs], {
+          cwd: executionWorkspace, timeoutMs: shellPolicy.timeoutMs,
+          maxBufferBytes: Math.min(shellPolicy.maxBufferBytes, SKILL_SCRIPT_MAX_BUFFER_BYTES), limitPerStream: true, processIsolation: shellPolicy.processIsolation
+        }, signal);
+        if (error || exitCode !== 0) {
+          const message = error || `Skill script exited with code ${exitCode}.`;
+          return toolError(message, {stdout, stderr: stderr || message, exitCode: exitCode || 1});
+        }
 
         const elapsedMs = Date.now() - skillScriptStartedAt;
         if (elapsedMs > 200) {
@@ -604,13 +610,18 @@ async function registerRuntimeTools(params: {
   } = params;
 
   runtime.registerTool(ReadFileTool);
+  runtime.registerTool(createRegisterArtifactTool(() => { const runId = runtime.getActiveRunId(); return runId ? { runId } : null; }, permissions));
+  runtime.registerTool(createReadHistoryTool(() => runtime.getHistory()));
+  createJobTools(() => runtime.getActiveSessionId()).forEach(tool => runtime.registerTool(tool));
   runtime.registerTool(createReadAttachmentTool(() => runtime.getActiveSessionId()));
   runtime.registerTool(WriteFileTool);
   runtime.registerTool(ListDirectoryTool);
   runtime.registerTool(DeleteFileTool);
   runtime.registerTool(createExecuteCommandTool({
     cwd: workspace,
-    policy: permissions.getShellExecutionPolicy()
+    policy: permissions.getShellExecutionPolicy(),
+    owner: () => { const sessionId = runtime.getActiveSessionId(), runId = runtime.getActiveRunId(); return sessionId && runId ? { sessionId, runId } : null; },
+    onJobComplete: snapshot => runtime.notifyBackgroundJob(snapshot)
   }));
   runtime.registerTool(SystemInfoTool);
   runtime.registerTool(WebSearchTool);
@@ -643,6 +654,7 @@ async function initializeAgent(config: ResolvedAgentConfig, sender?: WebContents
     apiKey: model.apiKey,
     baseUrl: model.baseUrl,
     contextWindowTokens:model.contextWindowTokens,
+    capabilities:model.capabilities,
     model: model.model || 'gpt-3.5-turbo'
   });
 
@@ -688,6 +700,7 @@ async function initializeAgent(config: ResolvedAgentConfig, sender?: WebContents
     agent.workspace
   );
   runtimeRef = runtime;
+  if (config.executionContext?.sessionId) runtime.setStepInputSource(stepInputSource(config.executionContext.sessionId, () => runtime.getActiveRunId(), () => runtime.getHistory()));
 
   try {
     if(planning){

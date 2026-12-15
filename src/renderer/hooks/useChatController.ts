@@ -34,8 +34,9 @@ export function useChatController(options: UseChatControllerOptions) {
     updateSessionContext
   } = options;
   const [input, setInputState] = useState('');
-  const [isRequestPending, setIsRequestPending] = useState(false);
-  const requestPendingRef = useRef(false);
+  const pendingRequests = useRef(new Set<string | null>());
+  const [pendingSessions, setPendingSessions] = useState(() => new Set<string | null>());
+  const isRequestPending = pendingSessions.has(sessionContext.activeSessionId);
   const draftsRef = useRef(new Map<string, string>());
   const getDraftKey = useCallback(() => {
     const context = getSessionContext();
@@ -50,21 +51,22 @@ export function useChatController(options: UseChatControllerOptions) {
   useEffect(() => {
     setInputState(draftsRef.current.get(getDraftKey()) || '');
   }, [getDraftKey, sessionContext.activeAgentId, sessionContext.activeSessionId]);
-  const beginRequest = useCallback(() => {
-    if (requestPendingRef.current) return false;
-    requestPendingRef.current = true;
-    setIsRequestPending(true);
+  const beginRequest = useCallback((sessionId: string | null) => {
+    if (pendingRequests.current.has(sessionId)) return false;
+    pendingRequests.current.add(sessionId);
+    setPendingSessions(new Set(pendingRequests.current));
     return true;
   }, []);
-  const finishRequest = useCallback(() => {
-    requestPendingRef.current = false;
-    setIsRequestPending(false);
+  const finishRequest = useCallback((sessionId: string | null) => {
+    pendingRequests.current.delete(sessionId);
+    setPendingSessions(new Set(pendingRequests.current));
   }, []);
   const navigationPendingRef=useRef(false);
   const canNavigate = useCallback(() => !navigationPendingRef.current, []);
   const [loading, setLoading] = useState(false);
   const activeSessionIdRef = useRef<string | null>(sessionContext.activeSessionId);
   useEffect(()=>{setLoading(sessionContext.latestRun?.status==='running');},[sessionContext.activeSessionId,sessionContext.latestRun?.status]);
+  const lastStateRefresh = useRef({ sessionId: '', at: 0 });
   const runStateRefreshTimerRef = useRef<number | null>(null);
   const selectionVersionRef = useRef(0);
 
@@ -93,6 +95,7 @@ export function useChatController(options: UseChatControllerOptions) {
       return;
     }
 
+    lastStateRefresh.current = { sessionId: nextSessionId, at: Date.now() };
     await loadRunState(nextSessionId);
   }, [loadRunState]);
 
@@ -113,13 +116,24 @@ export function useChatController(options: UseChatControllerOptions) {
 
     runStateRefreshTimerRef.current = window.setTimeout(() => {
       runStateRefreshTimerRef.current = null;
-      void loadRunState(activeSessionIdRef.current);
+      void flushRunStateRefresh();
     }, 250);
-  }, [flushRunStateRefresh, loadRunState]);
+  }, [flushRunStateRefresh]);
 
   useEffect(() => {
+    const runningSessions = new Set<string>();
     const removeListener = window.kairo.on(KAIRO_EVENT.agentUpdate, (rawUpdate) => {
       const update = rawUpdate as RuntimeUpdateEvent;
+      if (update.sessionId) {
+        const terminalOrSuspended = ['assistant-response', 'run-failed', 'run-cancelled', 'approval-required', 'run-paused'].includes(update.type);
+        if (terminalOrSuspended) {
+          runningSessions.delete(update.sessionId);
+          void loadSessions();
+        } else if (['thinking', 'tool-call', 'draft-accepted', 'queue-dispatched'].includes(update.type) && !runningSessions.has(update.sessionId)) {
+          runningSessions.add(update.sessionId);
+          void loadSessions();
+        }
+      }
       if (update.type === 'session-title-updated') {
         setSessions(previous => previous.map(session => session.id === update.sessionId ? { ...session, title: update.title } : session));
         return;
@@ -130,17 +144,17 @@ export function useChatController(options: UseChatControllerOptions) {
           setLoading(true);
           scheduleRunStateRefresh('immediate');
         }
-        void loadSessions();
         return;
       }
       if (!isRuntimeUpdateForSession(getSessionContext(), update)) {
-        if (['assistant-response', 'run-failed', 'run-cancelled', 'approval-required', 'run-paused'].includes(update.type)) void loadSessions();
         return;
       }
+      // Text is delivered directly to the feed. Do not rewrite App state on every token.
+      const currentRun = getSessionContext().latestRun;
+      if (update.type === 'assistant-delta' && currentRun?.id === update.runId && currentRun.status === 'running') return;
       updateSessionContext(current => applyRuntimeUpdateToSessionContext(current, update));
       scheduleRunStateRefresh();
       if (update.type === 'assistant-response') {
-        void loadSessions();
         setLoading(false);
         scheduleRunStateRefresh('immediate');
         return;
@@ -153,7 +167,6 @@ export function useChatController(options: UseChatControllerOptions) {
       }
 
       if (update.type === 'run-paused' || update.type === 'run-cancelled' || update.type === 'run-failed') {
-        void loadSessions();
         setLoading(false);
         scheduleRunStateRefresh('immediate');
       }
@@ -171,9 +184,14 @@ export function useChatController(options: UseChatControllerOptions) {
   useEffect(() => {
     if (sessionContext.latestRun?.status !== 'running' || !sessionContext.activeSessionId) return;
     const sessionId = sessionContext.activeSessionId;
-    const timer = window.setInterval(() => { void loadRunState(sessionId); }, 1000);
+    const timer = window.setInterval(() => {
+      const last = lastStateRefresh.current;
+      if (runStateRefreshTimerRef.current === null && (last.sessionId !== sessionId || Date.now() - last.at >= 1000)) {
+        void flushRunStateRefresh(sessionId);
+      }
+    }, 1000);
     return () => window.clearInterval(timer);
-  }, [loadRunState, sessionContext.activeSessionId, sessionContext.latestRun?.status]);
+  }, [flushRunStateRefresh, sessionContext.activeSessionId, sessionContext.latestRun?.status]);
 
   const handleCreateSession = useCallback(async (projectId?: string) => {
     if (!canNavigate()) return;
@@ -182,9 +200,9 @@ export function useChatController(options: UseChatControllerOptions) {
     try {
       await beforeNavigate?.();
       clearChatError(); setLoading(false);
-      const newSession = await window.kairo.invoke(KAIRO_INVOKE.chatCreateSession, projectId ? { projectId } : undefined);
+      const newSession = await window.kairo.invoke(KAIRO_INVOKE.chatCreateSession, { ...(projectId ? { projectId } : {}), reuseBlank: true });
       if (version !== selectionVersionRef.current) return;
-      setSessions((prev) => [newSession, ...prev]);
+      setSessions((prev) => [newSession, ...prev.filter(item => item.id !== newSession.id)]);
       activeSessionIdRef.current = newSession.id;
       updateSessionContext({ activeSessionId: newSession.id, latestRun: null, confirmationRequest: null, appNotice: null });
     } catch (error) {
@@ -262,7 +280,8 @@ export function useChatController(options: UseChatControllerOptions) {
       return;
     }
 
-    if (!beginRequest()) return;
+    const sessionId = confirmationRequest.sessionId || sessionContext.activeSessionId;
+    if (!beginRequest(sessionId)) return;
     try {
       clearChatError();
       updateSessionContext({ confirmationRequest: null });
@@ -281,11 +300,11 @@ export function useChatController(options: UseChatControllerOptions) {
         ? {}
         : { confirmationRequest });
       logRendererError('Failed to confirm approval', error);
-      reportChatError(t('app.error.confirmRequest', { error: getErrorMessage(error) }), 'confirm_request');
+      if (getSessionContext().activeSessionId === sessionId) reportChatError(t('app.error.confirmRequest', { error: getErrorMessage(error) }), 'confirm_request');
     } finally {
-      finishRequest();
+      finishRequest(sessionId);
     }
-  }, [beginRequest, finishRequest, clearChatError, loadRunState, loadSessions, reportChatError, sessionContext.activeSessionId, sessionContext.confirmationRequest, t, updateSessionContext]);
+  }, [beginRequest, finishRequest, getSessionContext, clearChatError, loadRunState, loadSessions, reportChatError, sessionContext.activeSessionId, sessionContext.confirmationRequest, t, updateSessionContext]);
 
   const handleDeny = useCallback(async () => {
     const confirmationRequest = sessionContext.confirmationRequest;
@@ -293,7 +312,8 @@ export function useChatController(options: UseChatControllerOptions) {
       return;
     }
 
-    if (!beginRequest()) return;
+    const sessionId = confirmationRequest.sessionId || sessionContext.activeSessionId;
+    if (!beginRequest(sessionId)) return;
     try {
       clearChatError();
       updateSessionContext({ confirmationRequest: null });
@@ -311,11 +331,30 @@ export function useChatController(options: UseChatControllerOptions) {
         ? {}
         : { confirmationRequest });
       logRendererError('Failed to deny approval', error);
-      reportChatError(t('app.error.denyRequest', { error: getErrorMessage(error) }), 'deny_request');
+      if (getSessionContext().activeSessionId === sessionId) reportChatError(t('app.error.denyRequest', { error: getErrorMessage(error) }), 'deny_request');
     } finally {
-      finishRequest();
+      finishRequest(sessionId);
     }
-  }, [beginRequest, finishRequest, clearChatError, loadRunState, loadSessions, reportChatError, sessionContext.activeSessionId, sessionContext.confirmationRequest, t, updateSessionContext]);
+  }, [beginRequest, finishRequest, getSessionContext, clearChatError, loadRunState, loadSessions, reportChatError, sessionContext.activeSessionId, sessionContext.confirmationRequest, t, updateSessionContext]);
+
+  const handleResumeRun = useCallback(async () => {
+    const { latestRun, activeSessionId } = getSessionContext();
+    if (latestRun?.status !== 'paused' || !beginRequest(activeSessionId)) return;
+    try {
+      clearChatError();
+      const result = await window.kairo.invoke(KAIRO_INVOKE.agentResumeRun, { runId: latestRun.id });
+      if (!result.success) throw new Error(result.error || 'Failed to resume run');
+      await loadRunState(activeSessionId);
+      await loadSessions();
+    } catch (error) {
+      if (getSessionContext().activeSessionId === activeSessionId) {
+        reportChatError(t('app.error.resumeRun', { error: getErrorMessage(error) }), 'resume_run');
+        await loadRunState(activeSessionId);
+      }
+    } finally {
+      finishRequest(activeSessionId);
+    }
+  }, [beginRequest, clearChatError, finishRequest, getSessionContext, loadRunState, loadSessions, reportChatError, t]);
 
   const handleCancelRun = useCallback(async () => {
     const runId = sessionContext.latestRun?.id;
@@ -329,27 +368,29 @@ export function useChatController(options: UseChatControllerOptions) {
       if (!result.success) {
         throw new Error(result.error || 'Failed to cancel run');
       }
-      setLoading(false);
-      updateSessionContext({ confirmationRequest: null });
+      if (getSessionContext().activeSessionId === sessionContext.activeSessionId) {
+        setLoading(false);
+        updateSessionContext({ confirmationRequest: null });
+      }
       await loadRunState(sessionContext.activeSessionId);
       await loadSessions();
       return true;
     } catch (error) {
       logRendererError('Failed to cancel run', error);
-      reportChatError(t('app.error.cancelRun', { error: getErrorMessage(error) }), 'cancel_run');
+      if (getSessionContext().activeSessionId === sessionContext.activeSessionId) reportChatError(t('app.error.cancelRun', { error: getErrorMessage(error) }), 'cancel_run');
       return false;
     }
-  }, [clearChatError, loadRunState, loadSessions, reportChatError, sessionContext.activeSessionId, sessionContext.latestRun?.id, t, updateSessionContext]);
+  }, [clearChatError, getSessionContext, loadRunState, loadSessions, reportChatError, sessionContext.activeSessionId, sessionContext.latestRun?.id, t, updateSessionContext]);
 
   const handleSend = useCallback(async (attachments: ChatAttachment[] = [], references: ContextReference[] = [], draftRevision?: number) => {
-    if (requestPendingRef.current || isRunUnsettled(getSessionContext().latestRun)) return;
+    if (getSessionContext().activeSessionId !== sessionContext.activeSessionId || isRunUnsettled(getSessionContext().latestRun)) return;
     if (!input.trim() && attachments.length === 0 && references.length === 0) {
       return;
     }
 
     const pendingInput = input.trim() || (references.length ? 'Please review the referenced context.' : 'Please review the attached file(s).');
 
-    if (!beginRequest()) return;
+    if (!beginRequest(sessionContext.activeSessionId)) return;
     let wasAccepted = false;
     let sendingSessionId=sessionContext.activeSessionId;
     try {
@@ -359,6 +400,8 @@ export function useChatController(options: UseChatControllerOptions) {
       if (!targetSessionId) {
         const newSession = await window.kairo.invoke(KAIRO_INVOKE.chatCreateSession);
         targetSessionId = newSession.id;
+        beginRequest(targetSessionId);
+        finishRequest(null);
         setSessions((prev) => [newSession, ...prev.filter((session) => session.id !== newSession.id)]);
         updateSessionContext({
           activeSessionId: newSession.id,
@@ -386,7 +429,7 @@ export function useChatController(options: UseChatControllerOptions) {
         throw new Error(result.error || 'Failed to send message');
       }
 
-      await loadRunState(activeSessionIdRef.current);
+      await loadRunState(sendingSessionId);
       await loadSessions();
       return true;
     } catch (error) {
@@ -395,12 +438,13 @@ export function useChatController(options: UseChatControllerOptions) {
       if (!wasAccepted) { if(activeSessionIdRef.current===sendingSessionId)setInput(draft=>draft||pendingInput);else draftsRef.current.set(`workbench:${sendingSessionId}`,pendingInput); }
       return wasAccepted;
     } finally {
-      finishRequest();
+      finishRequest(sendingSessionId);
       if(activeSessionIdRef.current===sendingSessionId)setLoading(false);
     }
   }, [beginRequest, finishRequest, getSessionContext, setInput, clearChatError, input, loadRunState, loadSessions, reportChatError, sessionContext.activeSessionId, setSessions, t, updateSessionContext]);
 
   return {
+    handleResumeRun,
     handleCancelRun,
     handleConfirm,
     handleCreateSession,

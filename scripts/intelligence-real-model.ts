@@ -1,6 +1,6 @@
 import {app} from 'electron';
 import fs from 'node:fs';
-import os from 'node:os';
+import { realModelConfigPath } from './realModelConfig';
 import path from 'node:path';
 import http from 'node:http';
 import {z} from 'zod';
@@ -37,7 +37,7 @@ let server:http.Server|undefined;
 async function run(){
  await app.whenReady();
  // Read the configured model and credential only. Never initialize or write the real profile.
- const source=(await loadKairoPilotConfigFromDiskAsync(path.join(os.homedir(),'.kairopilot','kairopilot.json'))).config;
+ const source=(await loadKairoPilotConfigFromDiskAsync(realModelConfigPath())).config;
  binding=source.workbench!.defaultModel;
  const selected=splitAgentModel(binding);
  const provider=selected?source.models.providers[selected.providerKey]:undefined;

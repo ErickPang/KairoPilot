@@ -68,7 +68,7 @@ async function runChild(child:DelegatedTask,context:RunExecutionContext,signal?:
     const boundedRead:ToolDefinition={...ReadFileTool,execute:async(args,signal)=>{const stat=await fs.stat(String(args.path));if(stat.size>512*1024)throw new Error('Use targeted search for large files.');if(signal?.aborted)throw new Error('Subtask stopped.');return ReadFileTool.execute(args,signal);}};
     const toolList=[boundedRead,ListDirectoryTool,...createCodebaseTools(context.executionRoot,guard).filter(tool=>['grep','glob'].includes(tool.name)),WebSearchTool,FetchWebpageTool];
     const tools=toolList.map(tool=>createPermissionGuardedTool(tool,guard));
-    const llm=createLLMProvider({provider:model.provider||'openai',model:model.model,baseUrl:model.baseUrl,apiKey:model.apiKey,contextWindowTokens:model.contextWindowTokens,maxRetries:0});
+    const llm=createLLMProvider({provider:model.provider||'openai',model:model.model,baseUrl:model.baseUrl,apiKey:model.apiKey,contextWindowTokens:model.contextWindowTokens,capabilities:model.capabilities,maxRetries:0});
     const messages:ChatMessage[]=[{role:'system',content:`${DELEGATE_PROMPT}\n父任务规则：\n${agent.systemPrompt}\n执行目录：${context.executionRoot}${memorySnapshotPrompt(context.memorySnapshot)}`},{role:'user',content:JSON.stringify({parentGoal:parent.goal,assignedGoal:child.goal})}];
     for(let iteration=0;iteration<4;iteration++){
       if(controller.signal.aborted)throw new Error('Subtask stopped.');freshAgent(child.sessionId,context);

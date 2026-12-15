@@ -71,6 +71,7 @@ export function mapSessionRowToSummary(session: {
   updated_at: number;
   first_user_content?: string | null;
   run_status?: RunStatus;
+  pinned_at?: number | null;
   archived_at?: number | null;
   activity_version?: number;
   read_version?: number;
@@ -82,6 +83,7 @@ export function mapSessionRowToSummary(session: {
     id: session.id,
     title: getSessionTitle(session.title, session.first_user_content),
     agentId: session.agent_id,
+    ...(session.pinned_at ? { pinnedAt: session.pinned_at } : {}),
     ...(session.execution_settings ? { executionSettings: parseJsonValue<import('../../shared/contracts').TaskExecutionSettings>(session.execution_settings) } : {}),
     ...(session.archived_at ? { archivedAt: session.archived_at } : {}),
     ...(session.activity_version !== undefined ? { activityVersion: session.activity_version, readVersion: session.read_version || 0 } : {}),
@@ -326,6 +328,7 @@ export function buildMonitoringWhereClause(query: MonitoringTokenQuery) {
 }
 
 export function buildTokenMetricFacets<TItem extends {
+  count?: number;
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
@@ -341,7 +344,7 @@ export function buildTokenMetricFacets<TItem extends {
       completionTokens: 0,
       totalTokens: 0
     };
-    current.count += 1;
+    current.count += item.count ?? 1;
     current.promptTokens += item.promptTokens;
     current.completionTokens += item.completionTokens;
     current.totalTokens += item.totalTokens;

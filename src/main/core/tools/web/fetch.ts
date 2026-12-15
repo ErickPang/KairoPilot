@@ -59,6 +59,53 @@ function wait(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Transfer timeout ownership to the response stream until EOF, cancellation or failure.
+function timedResponse(response: Response, signal: AbortSignal, timer: ReturnType<typeof setTimeout>) {
+  if (!response.body) {
+    clearTimeout(timer);
+    return response;
+  }
+  const reader = response.body.getReader();
+  let finished = false;
+  let abort: () => void;
+  function finish() {
+    finished = true;
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+  }
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      abort = () => {
+        finish();
+        controller.error(signal.reason);
+        void reader.cancel(signal.reason).catch(() => undefined);
+      };
+      if (signal.aborted) abort();
+      else signal.addEventListener('abort', abort, { once: true });
+    },
+    async pull(controller) {
+      try {
+        const chunk = await reader.read();
+        if (finished) return;
+        if (chunk.done) {
+          finish();
+          controller.close();
+        } else controller.enqueue(chunk.value);
+      } catch (error) {
+        if (!finished) {
+          finish();
+          controller.error(error);
+        }
+      }
+    },
+    cancel(reason) {
+      finish();
+      return reader.cancel(reason);
+    }
+  });
+  return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
 export async function requestUrl(url: string, options: RequestUrlOptions) {
   const method = (options.method || 'GET').toUpperCase();
   const policy = requestPolicy.getStore();
@@ -70,7 +117,9 @@ export async function requestUrl(url: string, options: RequestUrlOptions) {
   let lastError: unknown;
 
   for (let attempt = 0; attempt < attempts; attempt += 1) {
+    policy?.signal?.throwIfAborted();
     const controller = new AbortController();
+    const signal = policy?.signal ? AbortSignal.any([controller.signal, policy.signal]) : controller.signal;
     const timeoutId = setTimeout(() => controller.abort(new Error(`Request timed out after ${options.timeoutMs}ms`)), options.timeoutMs);
 
     try {
@@ -86,7 +135,7 @@ export async function requestUrl(url: string, options: RequestUrlOptions) {
           headers: requestHeaders,
           body,
           redirect: 'manual',
-          signal: policy?.signal ? AbortSignal.any([controller.signal, policy.signal]) : controller.signal
+          signal
         });
         const location = REDIRECT_STATUSES.has(response.status) ? response.headers.get('location') : null;
         if (!location) break;
@@ -115,18 +164,18 @@ export async function requestUrl(url: string, options: RequestUrlOptions) {
         target = next;
       }
 
-      clearTimeout(timeoutId);
-
       if (attempt < attempts - 1 && TRANSIENT_HTTP_STATUS.has(response.status)) {
+        await response.body?.cancel();
+        clearTimeout(timeoutId);
         await wait(250 * (attempt + 1));
         continue;
       }
 
-      return response;
+      return timedResponse(response, signal, timeoutId);
     } catch (error) {
       clearTimeout(timeoutId);
       lastError = error;
-      if (attempt >= attempts - 1 || !isTransientNetworkError(error)) {
+      if (policy?.signal?.aborted || attempt >= attempts - 1 || !isTransientNetworkError(error)) {
         throw error;
       }
       await wait(250 * (attempt + 1));
@@ -140,6 +189,7 @@ export async function fetchHtml(url: string, timeoutMs: number) {
   const response = await requestUrl(url, { timeoutMs });
 
   if (!response.ok) {
+    await response.body?.cancel();
     throw new Error(`HTTP ${response.status}`);
   }
 
@@ -155,6 +205,7 @@ export async function fetchJson<T>(url: string, timeoutMs: number): Promise<T> {
   });
 
   if (!response.ok) {
+    await response.body?.cancel();
     throw new Error(`HTTP ${response.status}`);
   }
 
@@ -174,6 +225,7 @@ export async function postJson<T>(url: string, body: Record<string, unknown>, ti
   });
 
   if (!response.ok) {
+    await response.body?.cancel();
     throw new Error(`HTTP ${response.status}`);
   }
 

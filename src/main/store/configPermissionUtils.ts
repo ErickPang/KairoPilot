@@ -136,7 +136,9 @@ export function normalizeAgentPermissions(seed?: Partial<AgentConfig> & {
       enabled: normalizePermissionFlag(seed?.permissions?.shell?.enabled)
         ?? normalizePermissionFlag(seed?.enableShell)
         ?? defaults.shell.enabled,
-      allowedCommands: normalizePermissionList(seed?.permissions?.shell?.allowedCommands ?? seed?.allowedCommands)
+      allowedCommands: normalizePermissionList(seed?.permissions?.shell?.allowedCommands ?? seed?.allowedCommands),
+      backgroundTimeoutMs: seed?.permissions?.shell?.backgroundTimeoutMs,
+      processIsolation: seed?.permissions?.shell?.processIsolation
     }
   });
 

@@ -31,6 +31,23 @@ export async function verifyFileUi(output: string, assert: (ok: unknown, label: 
     // Let both promise continuations and React's render queue settle.
     await js(`new Promise(resolve => setTimeout(resolve, 50))`);
     assert(await js(`!document.body.textContent.includes('STALE_') && document.body.textContent.includes('CURRENT_PREVIEW') && document.body.textContent.includes('current.txt')`), 'late responses cannot overwrite the current directory or preview');
+    const typeSearch = (value: string) => js(`(()=>{
+      const input = document.querySelector('.file-browser-search-input');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+    })()`);
+    await typeSearch('old-query');
+    await check(`window.fileFixture.count('search:old-query') === 1`, 'project file search requests unopened directories through IPC');
+    await typeSearch('report');
+    await check(`window.fileFixture.count('search:report') === 1`, 'changing the file query starts a new bounded search');
+    await settle('search:report', {matches: [{name: 'unopened/report.pdf', path: '/root-b/unopened/report.pdf', isDirectory: false}], scanTruncated: true, resultsTruncated: false, unreadableDirectories: 0});
+    await check(`document.querySelector('.file-browser-tree').textContent.includes('unopened/report.pdf') && document.querySelector('.file-browser-tree [role="status"]')`, 'search shows nested files and an incomplete-results notice');
+    await settle('search:old-query', {matches: [{name: 'STALE_SEARCH', path: '/root-b/stale-search', isDirectory: false}], scanTruncated: false, resultsTruncated: false, unreadableDirectories: 0});
+    await js(`new Promise(resolve => setTimeout(resolve, 50))`);
+    assert(await js(`!document.querySelector('.file-browser-tree').textContent.includes('STALE_SEARCH') && document.querySelector('.file-browser-tree').textContent.includes('unopened/report.pdf')`), 'late search results cannot replace the current query');
+    await typeSearch('');
+    await check(`document.querySelector('.file-browser-tree').textContent.includes('current.txt') && !document.querySelector('.file-browser-tree').textContent.includes('unopened/report.pdf')`, 'clearing search restores the previously loaded directory tree');
+
     await js(`document.querySelector('#root-c').click(); document.querySelector('#preview-c').click()`);
     await check(`window.fileFixture.count('/root-c') === 1 && window.fileFixture.count('/preview-c') === 1`, 'error requests start');
     await settle('/root-c', { children: [], error: 'Directory denied' });

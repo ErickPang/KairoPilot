@@ -140,6 +140,7 @@ export function useSessionData(
   }, [getSessionContext, onLoadActiveSessionError, t, updateSessionContext]);
 
   const loadRunState = useCallback(async (sessionId?: string | null) => {
+    if (sessionId && sessionId !== getSessionContext().activeSessionId) return;
     const version = ++runLoadVersion.current;
     const agentId = getSessionContext().activeAgentId;
     if (!sessionId) {
@@ -164,6 +165,7 @@ export function useSessionData(
       }) ?? {});
     } catch (error) {
       if (version !== runLoadVersion.current || agentId !== getSessionContext().activeAgentId) return;
+      if (getSessionContext().activeSessionId !== sessionId) return;
       logRendererError('Failed to load run state', error);
       onLoadRunStateError?.(t('app.error.loadRunState', { error: getErrorMessage(error) }));
     }
