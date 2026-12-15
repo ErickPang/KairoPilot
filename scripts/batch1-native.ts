@@ -306,6 +306,8 @@ async function checkConcurrentSessions(window:BrowserWindow,invokeRaw:(channel:s
   await submit('B1_PARALLEL_WHILE_CLI');
   assert(await until(()=>js(`document.querySelector('.messages-container')?.textContent.includes('B1_COMPLETED B1_PARALLEL_WHILE_CLI')`)) && getLatestRun(a.id)?.status==='running','B finishes before the CLI in A exits');
   await submit('B1_PARALLEL_CANCEL');
+  assert(await until(()=>js(`Boolean(document.querySelector('[data-approval-action=allow]:not(:disabled)'))`)),'B requires its own command approval');
+  await js(`document.querySelector('[data-approval-action=allow]').click()`);
   const pidFile = path.join(sharedRoot,'B1_PARALLEL_CANCEL.pid');
   assert(await until(()=>fs.existsSync(pidFile)),'B starts its own CLI alongside A');
   const pid = Number(fs.readFileSync(pidFile,'utf8'));

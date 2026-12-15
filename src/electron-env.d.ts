@@ -73,7 +73,7 @@ interface KairoBridge {
 
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.workbenchInit): Promise<InvokeSuccess>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.configGetWorkbench): Promise<import('./shared/contracts').WorkbenchConfig>;
-  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.configSaveWorkbench, value: import('./shared/contracts').WorkbenchSettingsInput): Promise<InvokeSuccess>;
+  invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.configSaveWorkbench, value: import('./shared/contracts').WorkbenchSettingsInput): Promise<InvokeSuccess & { cancelled?: boolean }>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.chatUpdateTaskSettings, value: {sessionId:string;model?:string;executionProfile?:import('./shared/contracts').ExecutionProfile;rootPath?:string;templateId?:string|null;workflow?:'direct'|'plan';delegation?:'off'|'auto'|'manual';intelligenceBudget?:import('./shared/contracts').IntelligenceBudget}): Promise<import('./shared/contracts').SessionSummary>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.projectUpdateRules, input: {projectId: string; rules: string; memory: string}): Promise<void>;
   invoke(channel: typeof import('./shared/ipc').KAIRO_INVOKE.projectRename, input: { projectId: string; name: string }): Promise<void>;

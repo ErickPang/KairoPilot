@@ -49,6 +49,7 @@ const FILESYSTEM_READ_TOOL_NAMES = new Set([
 
 const FILESYSTEM_WRITE_TOOL_NAMES = new Set([
   'write_file',
+  'edit_file',
   'delete_file'
 ]);
 
@@ -267,6 +268,10 @@ export class CapabilityOrchestrator {
   }
 
   private isToolEnabledByPermissions(toolName: string) {
+    const profile = this.permissionGuard.getExecutionProfile();
+    if (toolName === 'read_attachment') return true;
+    if (profile === 'chat_only') return false;
+    if (profile === 'read_only_workspace' && (toolName.startsWith('plugin_') || toolName === 'job_kill')) return false;
     if (FILESYSTEM_READ_TOOL_NAMES.has(toolName)) {
       return this.permissionGuard.canReadFileSystem();
     }

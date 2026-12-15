@@ -10,13 +10,24 @@ function publicArguments(value:unknown):unknown {
 }
 export function ApprovalCard({request,busy,onConfirm,onDeny,stopAction}:{request:ConfirmationRequest;busy:boolean;onConfirm:(scope?:ApprovalDecisionScope)=>void;onDeny:()=>void;stopAction?:import('react').ReactNode}) {
   const {t}=useTranslation();const args=publicArguments(request.args) as Record<string,unknown>;
-  const kind=request.tool==='execute_command'?'terminal':request.tool==='web_search'?'search':request.tool==='write_file'?'write':'tool';
-  const preview=args.command?`${args.command} ${Array.isArray(args.args)?args.args.join(' '):''}`.trim():String(args.query||args.path||args.url||args.name||request.tool);
+  const kind = ({
+    execute_command: 'terminal', web_search: 'search', fetch_webpage: 'webpage',
+    http_request: 'http', write_file: 'write', edit_file: 'edit', delete_file: 'delete',
+    run_skill_script: 'script', job_kill: 'stopJob'
+  } as const);
+  const label = Object.hasOwnProperty.call(kind, request.tool) ? kind[request.tool as keyof typeof kind]
+    : request.tool.startsWith('plugin_') ? 'plugin' : 'tool';
+  const reason = request.approvalMode === 'on_change' ? 'change'
+    : request.approvalMode === 'on_external' ? 'external'
+    : request.approvalMode === 'on_write' ? 'write'
+    : request.approvalMode === 'always' ? 'always' : undefined;
+  const preview=args.command?`${args.command} ${Array.isArray(args.args)?args.args.join(' '):''}`.trim():String(args.query||args.path||args.file_path||args.url||args.scriptPath||args.name||request.tool);
   const risk=request.riskLevel==='low'||request.riskLevel==='high'||request.riskLevel==='critical'?request.riskLevel:'medium';
   const destructive=risk==='high'||risk==='critical';
   return <section className={`inline-approval ${destructive?'is-destructive':''}`} data-inline-approval={request.id} aria-label={t('approval.heading')} onKeyDown={event=>{if(event.key==='Escape'&&!busy){event.preventDefault();event.stopPropagation();onDeny();}}}>
-    <div className="inline-approval-heading"><IconShield size={17}/><strong>{t(`approval.tool.${kind}`)}</strong></div>
-    <p className="inline-approval-description">{t(destructive?'modal.requestDescHighRisk':'approval.description')}</p><pre className="inline-approval-preview">{preview}</pre>
+    <div className="inline-approval-heading"><IconShield size={17}/><strong>{t(`approval.tool.${label}`)}</strong></div>
+    <p className="inline-approval-description">{reason ? t(`approval.reason.${reason}`) : t('approval.description')} {destructive && t('modal.requestDescHighRisk')}</p>
+    <pre className="inline-approval-preview">{request.tool === 'http_request' && String(args.method || 'GET') + ' '}{preview}</pre>
     <details><summary>{t('approval.details')}</summary><code>{request.tool}</code><pre>{JSON.stringify(args,null,2)}</pre><p>{t('modal.riskLevel')}: {t(`modal.risk.${risk}`)}</p>{request.redacted&&<p>{t('modal.redactedNotice')}</p>}</details>
     <div className="inline-approval-actions">{stopAction&&<span className="approval-stop-action">{stopAction}</span>}<button type="button" className="btn btn-secondary" data-approval-action="deny" disabled={busy} onClick={onDeny}>{t('approval.deny')}</button><div className={`approval-allow-group ${destructive?'is-destructive':''}`}>
       <button type="button" className={`btn ${destructive?'btn-danger':'btn-primary'}`} data-approval-action="allow" disabled={busy} onClick={()=>onConfirm('once')}>{t('approval.allowOnce')}</button>

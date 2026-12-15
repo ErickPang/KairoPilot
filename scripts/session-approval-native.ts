@@ -1,3 +1,4 @@
+import { updateTaskSettings } from '../src/main/services/taskSettingsService';
 import { readKairoPilotConfig, saveKairoPilotConfig } from '../src/main/store/configRepository';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -104,7 +105,8 @@ export async function verifySessionApprovalRestart(invoke: Invoke, output: strin
 }
 
 export async function verifyWebReadApproval(window: BrowserWindow, invoke: Invoke, output: string, assert: Assert) {
-  const servers = [http.createServer((_request,response)=>response.end('First site content')),http.createServer((_request,response)=>response.end('Second site content'))];
+  const hits: string[] = [];
+  const servers = [http.createServer((request,response)=>{ hits.push(request.url || ''); response.end('First site content'); }),http.createServer((_request,response)=>response.end('Second site content'))];
   await Promise.all(servers.map(server=>new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))));
   const origins = servers.map(server=>`http://127.0.0.1:${(server.address() as {port:number}).port}`);
   const config = readKairoPilotConfig();
@@ -123,6 +125,25 @@ export async function verifyWebReadApproval(window: BrowserWindow, invoke: Invok
     return task;
   };
   try {
+    const profileTask = await invoke<SessionSummary>(C.chatCreateSession);
+    const id = profileTask.id;
+    const normal = await run(id, 'fetch_webpage', origins[0] + '/normal');
+    assert(normal.status === 'completed' && hits.includes('/normal'), 'network: confirm changes permits an ordinary webpage read');
+    const change = await run(id, 'http_request', origins[0] + '/change', {method:'POST', body:'test'});
+    assert(change.status === 'waiting_approval' && !hits.includes('/change'), 'network: confirm changes pauses before a POST');
+    await invoke(C.agentCancelRun, {runId:change.runId});
+    // Isolated fixture exercises the same persistence path as an accepted native prompt.
+    updateTaskSettings(id, {executionProfile:'trusted_automation'});
+    await window.reload();
+    assert(await wait(`document.querySelector('.workbench-permission')?.textContent.includes('完全访问')`), 'network: full access persists across reload');
+    const read = await run(id, 'fetch_webpage', origins[0] + '/full');
+    assert(read.status === 'completed' && !read.approvalId && hits.includes('/full'), 'network: full access reads without a second prompt');
+    const write = await run(id, 'http_request', origins[0] + '/full-post', {method:'POST', body:'test'});
+    assert(write.status === 'completed' && !write.approvalId && hits.includes('/full-post'), 'network: full access performs authorized POST without additional approval');
+    await invoke(C.chatUpdateTaskSettings, {sessionId:id, executionProfile:'approved_execution'});
+    const again = await run(id, 'http_request', origins[0] + '/again', {method:'POST', body:'test'});
+    assert(again.status === 'waiting_approval' && !hits.includes('/again'), 'network: leaving full access restores confirmation');
+    await invoke(C.agentCancelRun, {runId:again.runId});
     const task=await create();
     const first=await run(task.id,'fetch_webpage',origins[0]+'/one');
     assert(first.status==='waiting_approval','network: first website read asks for approval');

@@ -141,3 +141,36 @@ describe('conversation action approvals', () => {
     expect(approvalFingerprint({ a: 1, b: 2 })).toBe(approvalFingerprint({ b: 2, a: 1 }));
   });
 });
+
+describe('task approval profiles', () => {
+  const url = 'https://example.com/docs/page';
+  it.each(['chat_only','read_only_workspace','approved_execution','trusted_automation'] as const)(
+    '%s preserves hard limits before deciding whether to prompt', executionProfile => {
+      const permissions = new PermissionGuard({
+        executionProfile,
+        fileSystem: { read: true, write: true, allowedPaths: [root] },
+        network: { enabled: true, allowedDomains: ['https://example.com/docs/'] },
+        shell: { enabled: true, allowedCommands: ['node'] }
+      });
+      const decision = (tool: string, args: Record<string, unknown>) => checkPermission(permissions, tool, args).kind;
+      const read = executionProfile === 'chat_only' ? 'deny' : 'allow';
+      const change = executionProfile === 'trusted_automation' ? 'allow' : executionProfile === 'approved_execution' ? 'approval' : 'deny';
+      expect(decision('read_attachment', {})).toBe('allow');
+      expect(decision('read_file', {path:file('a.txt')})).toBe(read);
+      expect(decision('web_search', {query:'test'})).toBe(read);
+      expect(decision('fetch_webpage', {url})).toBe(read);
+      for (const method of ['GET','HEAD']) expect(decision('http_request', {url,method})).toBe(read);
+      for (const method of ['POST','PUT','PATCH','DELETE']) expect(decision('http_request', {url,method})).toBe(change);
+      expect(decision('http_request', {url,headers:{'X-Test':'value'}})).toBe(change);
+      expect(decision('write_file', {path:file('a.txt')})).toBe(change);
+      expect(decision('edit_file', {file_path:file('a.txt')})).toBe(change);
+      expect(decision('delete_file', {path:file('a.txt')})).toBe(change);
+      expect(decision('execute_command', {command:'node'})).toBe(change);
+      expect(decision('run_skill_script', {scriptPath:'scripts/demo.js'})).toBe(change);
+      expect(decision('plugin_fixture__echo', {})).toBe(change);
+      expect(decision('execute_command', {command:'unlisted'})).toBe('deny');
+      expect(decision('fetch_webpage', {url:'https://example.com/private'})).toBe('deny');
+      expect(decision('write_file', {path:path.join(otherRoot,'file')})).toBe('deny');
+    }
+  );
+});

@@ -41,8 +41,9 @@ export function useConfigController({requestConfirmation,t,updateSessionContext,
   const modelActions=useModelConfig({requestConfirmation,refreshConfig:async()=>{await refreshConfig();},reportConfigError:(message,source)=>updateSessionContext({appNotice:createErrorNotice(message,source)}),t});
   const handleSaveWorkbench=useCallback(async(value:WorkbenchSettingsInput)=> {
     const result=await window.kairo.invoke(KAIRO_INVOKE.configSaveWorkbench,{defaultModel:value.defaultModel,permissions:value.permissions,instructions:value.instructions});
+    if(result.cancelled) throw new Error(t('workbench.fullAccessCancelled'));
     if(!result.success)throw new Error(result.error || 'Unable to save workbench settings.');
     await refreshConfig();
-  },[refreshConfig]);
+  },[refreshConfig,t]);
   return {...modelActions,models,workbench,handleSaveWorkbench,refreshWorkbenchConfig:refreshConfig,initializing,agents:agent?[agent]:[],activeAgentName:'KairoPilot'};
 }

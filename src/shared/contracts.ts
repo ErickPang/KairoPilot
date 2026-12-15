@@ -86,7 +86,8 @@ export type ExecutionProfile =
 
 export type RiskLevel = 'low' | 'medium' | 'high' | 'critical'
 
-export type ApprovalMode = 'never' | 'on_write' | 'on_external' | 'always'
+export const APPROVAL_MODES = ['never', 'on_write', 'on_external', 'always', 'on_change'] as const
+export type ApprovalMode = typeof APPROVAL_MODES[number]
 export type ApprovalDecisionScope = 'once' | 'session' | 'session_network_read'
 export interface SessionApprovalScope { kind: 'tool' | 'origin' | 'network' | 'directory' | 'command'; target: string }
 
@@ -170,6 +171,8 @@ export interface AgentConfig {
 
 /** Unified workbench settings. */
 export interface WorkbenchConfig {
+  /** Frozen on the first default change so existing tasks never silently gain authority. */
+  legacyApprovalMode?: ApprovalMode
   version: 2
   defaultModel: string
   managementRoot: string
@@ -183,6 +186,8 @@ export interface WorkbenchConfig {
 export type WorkbenchSettingsInput = Pick<WorkbenchConfig,'defaultModel'|'permissions'|'instructions'>
 
 export interface TaskExecutionSettings {
+  /** Absent until a legacy task explicitly selects a profile. */
+  approvalPolicyVersion?: 2
   intelligenceBudget?: IntelligenceBudget
   delegation?: 'off' | 'auto' | 'manual'
   workflow?: 'direct' | 'plan'
@@ -849,7 +854,7 @@ export function createDefaultPolicyConfig(executionProfile: ExecutionProfile = '
 
   if (executionProfile === 'approved_execution') {
     return {
-      approvalMode: 'on_external',
+      approvalMode: 'on_change',
       environmentScope: 'allowed_paths',
       dataClass: 'project',
       redactSensitiveOutput: true
@@ -857,7 +862,7 @@ export function createDefaultPolicyConfig(executionProfile: ExecutionProfile = '
   }
 
   return {
-    approvalMode: 'always',
+    approvalMode: executionProfile === 'read_only_workspace' ? 'never' : 'always',
     environmentScope: 'workspace',
     dataClass: 'project',
     redactSensitiveOutput: true

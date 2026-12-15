@@ -3,7 +3,7 @@ import {getTaskTemplate} from '../store/taskTemplates';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { SessionSummary, TaskExecutionSettings } from '../../shared/contracts';
-import { createDefaultPolicyConfig } from '../../shared/contracts';
+import { permissionsForProfile } from '../../shared/taskPermissions';
 import { getDb } from '../store/chat';
 import { getOwnedSessionSummary } from '../store/taskPages';
 import { getWorkbenchConfig, strictTaskModel } from './workbenchConfigService';
@@ -23,7 +23,13 @@ export function settingsForTask(task: SessionSummary): TaskExecutionSettings {
 }
 export function newTaskSettings(): TaskExecutionSettings {
   const config = getWorkbenchConfig();
-  return {model:config.defaultModel,permissions:structuredClone(config.permissions)};
+  const limits = config.permissions;
+  const permissions = permissionsForProfile(limits, limits.executionProfile);
+  // A legacy automation default with prompts is not consent to silent execution.
+  if (limits.executionProfile === 'trusted_automation') {
+    permissions.policy.approvalMode = limits.policy.approvalMode;
+  }
+  return { model: config.defaultModel, approvalPolicyVersion: 2, permissions };
 }
 export function initializeIndependentDirectory(id: string) {
   const root = path.join(getWorkbenchConfig().managementRoot,'tasks',id);
@@ -38,9 +44,13 @@ export function updateTaskSettings(id: string, value: {model?:string;executionPr
   if(value.intelligenceBudget)settings.intelligenceBudget=intelligenceBudget(value.intelligenceBudget);
   if(value.workflow)settings.workflow=value.workflow;
   if (value.model !== undefined) { strictTaskModel(value.model); settings.model=value.model; }
-  if (value.executionProfile) { settings.permissions={...structuredClone(getWorkbenchConfig().permissions),executionProfile:value.executionProfile,policy:createDefaultPolicyConfig(value.executionProfile)}; }
+  if (value.executionProfile) {
+    settings.permissions = permissionsForProfile(getWorkbenchConfig().permissions, value.executionProfile);
+    settings.approvalPolicyVersion = 2;
+  }
   getDb().prepare('UPDATE sessions SET execution_settings=? WHERE id=?').run(JSON.stringify(settings),id);
-  if (JSON.stringify(settings.permissions)!==JSON.stringify(settingsForTask(task).permissions)) clearSessionApprovalGrants(id);
+  if (settings.approvalPolicyVersion !== task.executionSettings?.approvalPolicyVersion ||
+      JSON.stringify(settings.permissions) !== JSON.stringify(task.executionSettings?.permissions)) clearSessionApprovalGrants(id);
   if(JSON.stringify(settings)!==JSON.stringify(settingsForTask(task))) {
     revokePluginConnections(id);
     const pending=latestTaskPlan(id);

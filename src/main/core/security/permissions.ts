@@ -1,9 +1,10 @@
+import { APPROVAL_MODES } from '../../../shared/contracts';
 import type { ApprovalDecisionScope } from '../../../shared/contracts';
 import { z } from 'zod';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
-import { approvalFingerprint, sessionApprovalOperation, sessionWebReadOperation } from './sessionApproval';
+import { approvalFingerprint, isReadOperation, sessionApprovalOperation, sessionWebReadOperation } from './sessionApproval';
 import type { SessionApprovalPolicy } from './sessionApproval';
 import {
   ApprovalMode,
@@ -34,7 +35,7 @@ export interface ShellExecutionPolicy {
 }
 
 const PolicySchema = z.object({
-  approvalMode: z.enum(['never', 'on_write', 'on_external', 'always']).optional(),
+  approvalMode: z.enum(APPROVAL_MODES).optional(),
   environmentScope: z.enum(['workspace', 'allowed_paths', 'isolated_env']).optional(),
   dataClass: z.enum(['public', 'project', 'sensitive']).optional(),
   redactSensitiveOutput: z.boolean().optional()
@@ -237,7 +238,7 @@ export class PermissionGuard {
       return {
         enabled: true,
         ...processLimits,
-        requiresApproval: approvalMode === 'always' || approvalMode === 'on_external',
+        requiresApproval: approvalMode !== 'never' && approvalMode !== 'on_write',
         timeoutMs: this.config.shell.timeoutMs ?? TRUSTED_SHELL_TIMEOUT_MS,
         maxBufferBytes: this.config.shell.maxBufferBytes ?? TRUSTED_SHELL_MAX_BUFFER_BYTES,
         allowInteractive: this.config.shell.allowInteractive ?? false
@@ -323,6 +324,10 @@ export class PermissionGuard {
       || toolName === 'http_request'
       || toolName === 'execute_command'
       || toolName === 'run_skill_script';
+
+    if (approvalMode === 'on_change') {
+      return !isReadOperation(toolName, args);
+    }
 
     if (approvalMode === 'on_write') {
       return isWriteTool || this.getToolRiskLevel(toolName, args) === 'critical';

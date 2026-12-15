@@ -91,7 +91,7 @@ describe('toolPipeline', () => {
       query: 'KairoPilot'
     });
 
-    expect(decision.kind).toBe('approval');
+    expect(decision.kind).toBe('allow');
   });
 
   it('允许使用 URL 前缀白名单放行 fetch_webpage', () => {
@@ -106,7 +106,7 @@ describe('toolPipeline', () => {
       url: 'https://docs.anthropic.com/en/docs/agents-and-tools/tool-use'
     });
 
-    expect(decision.kind).toBe('approval');
+    expect(decision.kind).toBe('allow');
   });
 
   it('在 chat_only 档位下拒绝读取类工具', () => {
@@ -181,7 +181,7 @@ describe('toolPipeline', () => {
       'skill:demo-skill',
       'skill_script:scripts/demo.py',
       'risk:high',
-      'approval_mode:on_external',
+      'approval_mode:on_change',
       'scope:allowed_paths',
       'data_class:project',
       'policy:redaction_enabled',

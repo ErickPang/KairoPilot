@@ -78,7 +78,7 @@ function seed(port:number){
  const config=structuredClone(DEFAULT_CONFIG);
  config.webSearch={...config.webSearch,providers:{...config.webSearch.providers,searxng:{enabled:true,baseUrl:`http://127.0.0.1:${port}`}}};
  config.models.providers={fixture:{provider:'custom',baseUrl:`http://127.0.0.1:${port}/v1`,apiKey:'synthetic-only',model:[{id:'local-a',name:'Local A'},{id:'local-b',name:'Local B'}]}};
- config.workbench={version:2,defaultModel:'fixture/local-a',managementRoot:path.join(paths.userDataPath,'workbench'),instructionRoot:paths.userDataPath,instructions:'',permissions:{...createDefaultAgentPermissions(),executionProfile:'approved_execution',policy:{...createDefaultPolicyConfig('approved_execution'),approvalMode:'on_write'},fileSystem:{read:true,write:true,allowedPaths:[]},shell:{enabled:true,allowedCommands:['node']},network:{enabled:true,allowedDomains:['example.invalid',`http://127.0.0.1:${port}/search`]}}};
+ config.workbench={version:2,defaultModel:'fixture/local-a',managementRoot:path.join(paths.userDataPath,'workbench'),instructionRoot:paths.userDataPath,instructions:'',permissions:{...createDefaultAgentPermissions(),executionProfile:'approved_execution',policy:createDefaultPolicyConfig('approved_execution'),fileSystem:{read:true,write:true,allowedPaths:[]},shell:{enabled:true,allowedCommands:['node']},network:{enabled:true,allowedDomains:['example.invalid',`http://127.0.0.1:${port}/search`]}}};
  fs.writeFileSync(path.join(paths.userDataPath,'kairopilot.json'),JSON.stringify(config));
 }
 let window:BrowserWindow;

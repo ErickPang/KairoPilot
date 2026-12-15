@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentConfig, TaskExecutionSettings, WorkbenchConfig,WorkbenchSettingsInput } from '../../shared/contracts';
-import { applyExecutionProfileConstraints } from '../../shared/contracts';
+import { resolveTaskPermissions } from '../../shared/taskPermissions';
 import { readKairoPilotConfig, saveKairoPilotConfig } from '../store/configRepository';
 import { providerToModelConfig } from '../store/configModelPersistence';
 import { splitAgentModel } from '../store/configModelUtils';
@@ -24,21 +24,7 @@ export function strictTaskModel(binding: string) {
 }
 export function workbenchAgent(settings?: TaskExecutionSettings, sessionId?: string): AgentConfig {
   const config = getWorkbenchConfig();
-  const policy = settings?.permissions || config.permissions;
-  const permissions = applyExecutionProfileConstraints(structuredClone(policy));
-  permissions.fileSystem.read &&= config.permissions.fileSystem.read;
-  permissions.fileSystem.write &&= config.permissions.fileSystem.write;
-  permissions.network.enabled &&= config.permissions.network.enabled;
-  permissions.shell.enabled &&= config.permissions.shell.enabled;
-  permissions.shell.allowedCommands = permissions.shell.allowedCommands.filter(item => config.permissions.shell.allowedCommands.includes(item));
-  permissions.network.allowedDomains = permissions.network.allowedDomains.includes('*') ? [...config.permissions.network.allowedDomains] : permissions.network.allowedDomains.filter(item => config.permissions.network.allowedDomains.includes('*') || config.permissions.network.allowedDomains.includes(item));
-  if (permissions.network.allowedDomains.length === 0) permissions.network.enabled = false;
-  const globalMode=config.permissions.policy.approvalMode;
-  const taskMode=permissions.policy.approvalMode;
-  permissions.policy.approvalMode = globalMode==='never' ? taskMode : taskMode==='never' ? globalMode : taskMode===globalMode ? taskMode : 'always';
-  permissions.policy.redactSensitiveOutput ||= config.permissions.policy.redactSensitiveOutput;
-  const classes=['public','project','sensitive'] as const;
-  permissions.policy.dataClass=classes[Math.max(classes.indexOf(permissions.policy.dataClass),classes.indexOf(config.permissions.policy.dataClass))];
+  const permissions = resolveTaskPermissions(config, settings);
   const root = config.managementRoot;
   const instructionRoot=config.instructionRoot||config.managementRoot;
   const source=readAgentsDirectory(instructionRoot,'global');
@@ -55,7 +41,8 @@ export function saveWorkbenchConfig(value: WorkbenchSettingsInput) {
   const file=path.join(globalRoot,name);const previous=fs.existsSync(file)?fs.readFileSync(file,'utf8'):undefined;
   try {
     writeAgentsFile(globalRoot,instructions,name);
-    config.workbench={...current,...settings,instructions:'',version:2};saveKairoPilotConfig(config);
+    config.workbench={...current,...settings,instructions:'',version:2,
+      legacyApprovalMode:current.legacyApprovalMode ?? current.permissions.policy.approvalMode};saveKairoPilotConfig(config);
     if (JSON.stringify(current.permissions)!==JSON.stringify(config.workbench.permissions)) { clearSessionApprovalGrants(); revokePluginConnections(); }
 
   }catch(error){if(previous!==undefined)writeAgentsFile(globalRoot,previous,name);else if(fs.existsSync(file))fs.unlinkSync(file);throw error;}

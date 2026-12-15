@@ -1,3 +1,4 @@
+import { createDefaultPolicyConfig } from '../../shared/contracts';
 import { ITERATION_LIMIT_REACHED, MODEL_OUTPUT_TRUNCATED } from '../../shared/runLimits';
 import { useConversationFeed } from '../hooks/useConversationFeed';
 import { useSkillCompletion } from '../hooks/useSkillCompletion';
@@ -141,6 +142,8 @@ export const ChatInterface = React.memo(function ChatInterface({
   const autoScrollTimeoutRef = React.useRef<number | null>(null);
   const lastAutoScrollAtRef = React.useRef(0);
   const activeProfile = activeAgent?.permissions.executionProfile;
+  const actualMode = activeAgent?.permissions.policy.approvalMode;
+  const customPolicy = activeProfile && actualMode && createDefaultPolicyConfig(activeProfile).approvalMode !== actualMode;
   const addAttachmentsFromPaths = React.useCallback(async (files: PendingAttachmentFile[]) => {
     const filteredFiles = files.filter((file) => file.path);
     if (filteredFiles.length === 0) {
@@ -586,7 +589,10 @@ export const ChatInterface = React.memo(function ChatInterface({
           )}
           <div className="input-actions">
             <TaskWorkflowControls canAttach={Boolean(sessionId&&canQueue&&!isPreparingAttachments&&!isQuitPending)} sessionId={sessionId} settings={taskSettings} disabled={isRunBlocked || isPreparingAttachments || !sessionId} onAttach={()=>void handleAttachClick()} onChanged={onTaskChanged}/>
-            <Select className="workbench-permission" variant="inline" placement="top" aria-label={t('workbench.taskProfile')} icon={activeProfile==='trusted_automation'?<Shield size={15}/>:<Hand size={15}/>} value={activeProfile||'chat_only'} disabled={isRunBlocked} onChange={value=>onProfileChange?.(value as ExecutionProfile)} options={(['chat_only','read_only_workspace','approved_execution','trusted_automation'] as const).map(profile=>({value:profile,label:profileLabels[profile],description:t(`config.executionProfile.${profile}`)}))}/>
+            <Select className="workbench-permission" variant="inline" placement="top" aria-label={t('workbench.taskProfile')} icon={activeProfile==='trusted_automation'?<Shield size={15}/>:<Hand size={15}/>} value={activeProfile||'chat_only'} disabled={isRunBlocked || !sessionId}
+              displayValue={customPolicy ? t('ui.profile.existing') : undefined}
+              title={customPolicy ? t('ui.profile.existingHelp', { mode: t(`config.approvalMode.${actualMode}`) }) : t('workbench.capabilityLimitsHelp')}
+              onChange={value=>{ if (value !== activeProfile || customPolicy || !taskSettings?.approvalPolicyVersion) onProfileChange?.(value as ExecutionProfile); }} options={(['chat_only','read_only_workspace','approved_execution','trusted_automation'] as const).map(profile=>({value:profile,label:profileLabels[profile],description:t(`config.executionProfileDetail.${profile}`)}))}/>
             <span className="composer-action-spacer"/>
             <Select className="model-switcher" variant="inline" align="end" placement="top" searchable aria-label={t('chat.selectModelTitle')} title={activeModelId||t('chat.selectModel')} displayValue={activeModelName} value={activeModelId||''} disabled={isRunBlocked} onChange={onModelChange} options={modelOptions} footer={onOpenModelSettings&&<button type="button" onClick={onOpenModelSettings}>{t('workbench.manageModels')}</button>}/>
             {isExecuting && !approvalRequest && shouldQueue && input.trim() && !attachments.length && !references.length && !currentRun?.executionContext?.planId && <button type="button" className="composer-queue-btn" data-steer-send disabled={sendBlocked || !draft.ready || draft.isRecovering || Boolean(draft.errorKind)} onClick={() => void submitMessage('next_step')} title={t('runtime.nextStepHelp')}>{t('runtime.nextStep')}</button>}

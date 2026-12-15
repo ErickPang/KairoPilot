@@ -29,13 +29,8 @@ export function sessionApprovalOperation(tool: string, args: Record<string, unkn
   });
   if (tool === 'web_search') return operation('web-search', { kind: 'tool', target: tool });
   if (tool === 'fetch_webpage' || tool === 'http_request') {
-    const method = tool === 'fetch_webpage' ? 'GET' : String(args.method || 'GET').toUpperCase();
-    if (!['GET', 'HEAD'].includes(method) || args.body !== undefined || args.json !== undefined || args.headers !== undefined) return undefined;
-    try {
-      const url = new URL(String(args.url));
-      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return undefined;
-      return operation(`${tool}:read`, { kind: 'origin', target: url.origin });
-    } catch { return undefined; }
+    const origin = webReadOrigin(tool, args);
+    return origin ? operation(`${tool}:read`, { kind: 'origin', target: origin }) : undefined;
   }
   if (tool === 'execute_command') {
     const action = context && sessionCommandAction(args, context);
@@ -61,4 +56,25 @@ export function sessionWebReadOperation(tool: string, args: Record<string, unkno
     ? { kind: 'network', target: 'web-read' }
     : original.scope;
   return { key: approvalFingerprint(['session-web-read-v1', scope]), scope };
+}
+
+// Use the same definition for unattended reads, read-only tasks and reusable grants.
+function webReadOrigin(tool: string, args: Record<string, unknown>) {
+  const method = tool === 'fetch_webpage' ? 'GET' : String(args.method ?? 'GET').toUpperCase();
+  if (!['GET', 'HEAD'].includes(method) || args.body !== undefined || args.json !== undefined || args.headers !== undefined) return;
+  try {
+    const url = new URL(String(args.url));
+    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) return url.origin;
+  } catch { return; }
+}
+
+const READ_TOOLS = new Set([
+  'read_attachment', 'read_file', 'list_directory', 'glob', 'grep', 'system_info',
+  'delegate_readonly', 'read_history', 'job_list', 'job_output', 'list_available_skills', 'load_skill',
+  'read_skill_resource', 'search_tools', 'web_search', 'register_artifact'
+]);
+
+export function isReadOperation(tool: string, args: Record<string, unknown>) {
+  if (tool === 'http_request' || tool === 'fetch_webpage') return Boolean(webReadOrigin(tool, args));
+  return READ_TOOLS.has(tool);
 }

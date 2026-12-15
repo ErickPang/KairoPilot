@@ -1,10 +1,14 @@
+import { newTaskSettings } from './taskSettingsService';
+import { normalizeAgentPermissions } from '../store/configPermissionUtils';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {writeAgentsFile} from '../core/instructions/agents';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {createDefaultAgentPermissions,type WorkbenchConfig} from '../../shared/contracts';
-const state=vi.hoisted(()=>({read:vi.fn(),save:vi.fn()}));
+const state=vi.hoisted(()=>({read:vi.fn(),save:vi.fn(),clear:vi.fn(),revoke:vi.fn()}));
+vi.mock('../store/approvalGrants',()=>({clearSessionApprovalGrants:state.clear}));
+vi.mock('../core/plugins/connectionManager',()=>({revokePluginConnections:state.revoke}));
 vi.mock('../store/configRepository',()=>({readKairoPilotConfig:state.read,saveKairoPilotConfig:state.save}));
 vi.mock('./workbenchExecution',()=>({assertWorkbenchIdle:vi.fn()}));
 import {strictTaskModel,workbenchAgent,getWorkbenchConfig,saveWorkbenchConfig} from './workbenchConfigService';
@@ -24,4 +28,50 @@ function fixture(){const root=fs.mkdtempSync(path.join(os.tmpdir(),'kairo-rules-
 describe('workbench rules',()=>{
  it('saves AGENTS.md and uses it for task execution',()=>{fixture();saveWorkbenchConfig({defaultModel:config.defaultModel,permissions:config.permissions,instructions:'NEW_RULE'});expect(getWorkbenchConfig().instructions).toBe('NEW_RULE');expect(workbenchAgent().systemPrompt).toBe('NEW_RULE');});
  it('restores rules when settings persistence fails',()=>{fixture();state.save.mockImplementation(()=>{throw new Error('save failed');});expect(()=>saveWorkbenchConfig({defaultModel:config.defaultModel,permissions:config.permissions,instructions:'NEW_RULE'})).toThrow('save failed');expect(getWorkbenchConfig().instructions).toBe('CURRENT_RULE');});
+});
+
+describe('task approval migration', () => {
+  it('does not turn a customized automation default into unattended execution', () => {
+    config.permissions.policy.approvalMode = 'always';
+    expect(newTaskSettings().permissions.policy.approvalMode).toBe('always');
+    config.permissions.executionProfile = 'approved_execution';
+    config.permissions.policy.approvalMode = 'on_external';
+    expect(newTaskSettings().permissions.policy.approvalMode).toBe('on_change');
+  });
+
+  it('keeps hard capabilities when the new task default is chat only', () => {
+    config.permissions = normalizeAgentPermissions({ permissions: { ...permissions(), executionProfile: 'chat_only' } }, 'workbench');
+    expect(workbenchAgent().permissions.fileSystem.write).toBe(false);
+    const task = {model:'fixture/valid', permissions:permissions(), approvalPolicyVersion:2 as const};
+    expect(workbenchAgent(task).permissions.fileSystem.write).toBe(true);
+  });
+
+  it('does not silently promote an old full access task, but honors an explicit selection', () => {
+    config.permissions.executionProfile = 'approved_execution';
+    config.permissions.policy.approvalMode = 'on_external';
+    const task = permissions();
+    task.policy.approvalMode = 'never';
+    const settings = { model: 'fixture/valid', permissions: task };
+    expect(workbenchAgent(settings).permissions.policy.approvalMode).toBe('on_external');
+    const selected = { ...settings, approvalPolicyVersion: 2 as const };
+    expect(workbenchAgent(selected).permissions.policy.approvalMode).toBe('never');
+    config.permissions.network.enabled = false;
+    config.permissions.shell.processIsolation = 'workspace_write';
+    const effective = workbenchAgent(selected).permissions;
+    expect(effective.network.enabled).toBe(false);
+    expect(effective.shell.processIsolation).toBe('workspace_write');
+    expect(task.network.enabled).toBe(true);
+  });
+
+  it('keeps prior approval requirements across a change to the default for new tasks', () => {
+    fixture();
+    config.permissions.policy.approvalMode = 'on_external';
+    const task = permissions();
+    task.policy.approvalMode = 'never';
+    saveWorkbenchConfig({defaultModel:config.defaultModel,permissions:task,instructions:'GLOBAL_RULES'});
+    expect(state.clear).toHaveBeenCalledOnce();
+    expect(state.revoke).toHaveBeenCalledOnce();
+    config = state.save.mock.calls[0][0].workbench;
+    expect(workbenchAgent({model:'fixture/valid',permissions:task}).permissions.policy.approvalMode).toBe('on_external');
+  });
 });

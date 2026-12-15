@@ -376,6 +376,7 @@ export class AgentRuntime {
 
     await resumePendingToolCall({
       tools: this.tools,
+      shouldInterrupt: () => this.runControl.consume(run.id),
       permissionGuard: this.permissionGuard,
       run,
       pendingToolCall,

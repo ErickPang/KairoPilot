@@ -1,3 +1,4 @@
+import { APPROVAL_MODES } from '../../../shared/contracts';
 import { z } from 'zod';
 
 const ProviderTypeSchema = z.enum([
@@ -61,7 +62,7 @@ export const LlmProviderInputSchema = ModelConfigInputSchema.pick({
 });
 
 const PolicySchema = z.object({
-  approvalMode: z.enum(['never', 'on_write', 'on_external', 'always']),
+  approvalMode: z.enum(APPROVAL_MODES),
   environmentScope: z.enum(['workspace', 'allowed_paths', 'isolated_env']),
   dataClass: z.enum(['public', 'project', 'sensitive']),
   redactSensitiveOutput: z.boolean()

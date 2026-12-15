@@ -3,6 +3,7 @@ import {
   updateRunStep,
   updateToolCallRecord
 } from '../../store/chat';
+import { isReadOperation } from '../security/sessionApproval';
 import type { ToolDefinition } from '../llm/types';
 import { PermissionGuard, redactSensitiveValue, resolvePathForContainment } from '../security/permissions';
 import { toolError, unwrapToolExecutionResult } from '../tools/result';
@@ -369,7 +370,6 @@ export function checkPermission(
   const executionProfile = permissionGuard.getExecutionProfile();
   if (toolName.startsWith('plugin_') && (executionProfile === 'chat_only' || executionProfile === 'read_only_workspace')) return { kind: 'deny', args, error: 'External MCP tools are unavailable in chat-only and read-only tasks.' };
   const isWriteTool = toolName === 'write_file' || toolName === 'delete_file' || toolName === 'edit_file';
-  const isCommandTool = toolName === 'execute_command' || toolName === 'run_skill_script';
   if ((toolName === 'grep' || toolName === 'glob') && !args.path) args.path = permissionGuard.getDefaultWorkspacePath();
 
   if (executionProfile === 'chat_only' && toolName !== 'read_attachment') {
@@ -380,7 +380,7 @@ export function checkPermission(
     };
   }
 
-  if (executionProfile === 'read_only_workspace' && (isWriteTool || isCommandTool)) {
+  if (executionProfile === 'read_only_workspace' && !isReadOperation(toolName, args)) {
     return {
       kind: 'deny',
       args,

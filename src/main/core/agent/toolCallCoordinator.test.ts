@@ -156,7 +156,7 @@ describe('toolCallCoordinator', () => {
       args: { value: 'password=synthetic' },
       displayArgs: { value: 'password=[REDACTED]' },
       riskLevel: 'medium',
-      approvalMode: 'on_external',
+      approvalMode: 'on_change',
       policyTags: ['tool:test_tool'],
       redacted: true,
       toolRecordId: 'tool-record',

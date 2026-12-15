@@ -31,8 +31,9 @@ function normalizeExecutionProfile(value: unknown): ExecutionProfile | undefined
     : undefined;
 }
 
-function normalizeApprovalMode(value: unknown): AgentPermissionConfig['policy']['approvalMode'] | undefined {
+export function normalizeApprovalMode(value: unknown): AgentPermissionConfig['policy']['approvalMode'] | undefined {
   return value === 'never'
+    || value === 'on_change'
     || value === 'on_write'
     || value === 'on_external'
     || value === 'always'
@@ -101,11 +102,11 @@ export function normalizeAgentPermissions(seed?: Partial<AgentConfig> & {
   enableNetwork?: boolean;
   enableFileSystemRead?: boolean;
   enableFileSystemWrite?: boolean;
-}): AgentPermissionConfig {
+}, scope: 'agent' | 'workbench' = 'agent'): AgentPermissionConfig {
   const defaults = createDefaultAgentPermissions();
   const executionProfile = inferExecutionProfile(seed ?? {});
   const policyDefaults = createDefaultPolicyConfig(executionProfile);
-  const normalizedPermissions = applyExecutionProfileConstraints({
+  const capabilities: AgentPermissionConfig = {
     executionProfile,
     policy: {
       approvalMode: normalizeApprovalMode(seed?.permissions?.policy?.approvalMode)
@@ -140,8 +141,10 @@ export function normalizeAgentPermissions(seed?: Partial<AgentConfig> & {
       backgroundTimeoutMs: seed?.permissions?.shell?.backgroundTimeoutMs,
       processIsolation: seed?.permissions?.shell?.processIsolation
     }
-  });
-
+  };
+  // The workbench stores capability limits independently of the default task profile.
+  if (scope === 'workbench') return capabilities;
+  const normalizedPermissions = applyExecutionProfileConstraints(capabilities);
   return {
     ...normalizedPermissions,
     shell: {

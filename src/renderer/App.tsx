@@ -1,3 +1,4 @@
+import { resolveTaskPermissions } from '../shared/taskPermissions';
 import {TaskTitleMenu} from './components/TaskTitleMenu';
 import {useTransientScrollbars} from './hooks/useTransientScrollbars';
 import './styles/ui-unification.css';
@@ -118,7 +119,12 @@ function App() {
   const baseExecutionConfig = agents[0] || null;
   const activeSession = sessions.find((session) => session.id === activeSessionId);
   const taskTitle = visibleSessionTitle(activeSession?.title, t('workbench.newTask'));
-  const activeAgent = baseExecutionConfig && {...baseExecutionConfig,model:activeSession?.executionSettings?.model ?? baseExecutionConfig.model,permissions:activeSession?.executionSettings?.permissions || baseExecutionConfig.permissions};
+  const taskSettings = activeSession?.executionSettings;
+  const activeAgent = useMemo(() => baseExecutionConfig && ({
+    ...baseExecutionConfig,
+    model: taskSettings?.model ?? baseExecutionConfig.model,
+    permissions: workbench ? resolveTaskPermissions(workbench, taskSettings) : baseExecutionConfig.permissions
+  }), [baseExecutionConfig, taskSettings, workbench]);
   const updateTaskConfig=async(value:{model?:string;executionProfile?:import('../shared/contracts').ExecutionProfile;rootPath?:string})=> {
     if(!activeSessionId)return;
     try {await window.kairo.invoke(KAIRO_INVOKE.chatUpdateTaskSettings,{sessionId:activeSessionId,...value});await refreshTasks();}catch(reason){reportAppError(String(reason),'task_settings');}

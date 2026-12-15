@@ -1,5 +1,6 @@
 import { getConversationPage, getConversationDetails, getConversationNavigation } from '../../store/conversation';
-import { updateTaskSettings } from '../../services/taskSettingsService';
+import { confirmFullAccess } from './fullAccessConfirmation';
+import { requireTask, updateTaskSettings } from '../../services/taskSettingsService';
 import {IntelligenceBudgetSchema} from '../../../shared/intelligencePolicy';
 import { getActiveSessionSummary, getSessionMessagePage, querySessionPage } from '../../store/taskPages';
 import { ipcMain } from 'electron';
@@ -25,8 +26,12 @@ export function registerTaskOrganizationHandlers() {
     const query = session.extend({ itemId: id }).strict().parse(value);
     return getConversationDetails(query.sessionId, query.itemId);
   });
-  ipcMain.handle(KAIRO_INVOKE.chatUpdateTaskSettings,(_,value)=> {
+  ipcMain.handle(KAIRO_INVOKE.chatUpdateTaskSettings,async(event,value)=> {
     const input=z.object({sessionId:id,model:z.string().min(1).max(500).optional(),executionProfile:z.enum(['chat_only','read_only_workspace','approved_execution','trusted_automation']).optional(),templateId:id.nullable().optional(),workflow:z.enum(['direct','plan']).optional(),delegation:z.enum(['off','auto','manual']).optional(),intelligenceBudget:IntelligenceBudgetSchema.optional()}).strict().parse(value);
+    if (input.executionProfile === 'trusted_automation') {
+      const task = requireTask(input.sessionId);
+      if (!await confirmFullAccess(event.sender, task.title)) return task;
+    }
     return updateTaskSettings(input.sessionId,input);
   });
   const cursor = z.object({ updatedAt: z.number().int().nonnegative(), id });
