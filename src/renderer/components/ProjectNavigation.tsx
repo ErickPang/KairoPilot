@@ -10,11 +10,12 @@ import { WorkbenchDialog } from './WorkbenchDialog';
 
 type Mode = 'create' | 'rename' | 'continue' | 'delete' | 'rules';
 export interface ProjectNavigationProps {
+  onActiveProjectChange?: (name: string) => void;
   agentId: string | null; projectId?: string; disabled: boolean;
   onDeleted: (sessionIds: string[]) => Promise<void>; onSelect: (id?: string) => Promise<void>; onCreateSession: (id?: string) => Promise<void>;
   onError: (message: string) => void; onBusyChange: (value: boolean) => void;
 }
-export function ProjectNavigation({ agentId, projectId, disabled, onDeleted, onSelect, onCreateSession, onError, onBusyChange, renderSessions, resultLabel }: ProjectNavigationProps & {
+export function ProjectNavigation({ agentId, projectId, onActiveProjectChange, disabled, onDeleted, onSelect, onCreateSession, onError, onBusyChange, renderSessions, resultLabel }: ProjectNavigationProps & {
   renderSessions: (id: string | null | undefined, projects: ProjectSummary[]) => ReactNode;
   resultLabel?: string;
 }) {
@@ -104,6 +105,8 @@ export function ProjectNavigation({ agentId, projectId, disabled, onDeleted, onS
     setDialog(null);
   });
   const actionLabel = dialog ? t(dialog.mode === 'rules' ? 'workbench.projectRules' : dialog.mode === 'rename' ? 'workbench.renameProject' : dialog.mode === 'continue' ? 'workbench.continueProject' : dialog.mode === 'delete' ? 'workbench.deleteProject' : 'workbench.addProject') : '';
+  const activeName = projects.find(project => project.id === projectId)?.name ?? '';
+  useEffect(() => { onActiveProjectChange?.(activeName); }, [activeName, onActiveProjectChange]);
   const authorizedProjects = projects.filter(project => project.authorized);
   const canSubmit = dialog?.mode === 'delete' ? deleteCount !== null : dialog?.mode === 'rules' || Boolean(name.trim() && (dialog?.mode === 'rename' || rootPath));
   return <>

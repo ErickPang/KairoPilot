@@ -1,12 +1,12 @@
 import {Select} from './Select';
 import { createPortal } from 'react-dom';
-import { Archive, ArchiveRestore, ListFilter, MoreHorizontal, Pin, GitFork } from 'lucide-react';
+import { Archive, ArchiveRestore, SquarePen, FileText, ListFilter, MoreHorizontal, Pin, GitFork } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ProjectNavigation, type ProjectNavigationProps } from './ProjectNavigation';
 import { ProjectSessionList } from './ProjectSessionList';
 import type { ProjectSummary } from '../../shared/contracts';
 import type { SessionSummary } from '../types';
-import { IconPlus, IconEdit, IconTrash, IconSearch, IconX } from './Icons';
+import { IconEdit, IconTrash, IconSearch, IconX } from './Icons';
 import { useTranslation } from '../hooks/useTranslation';
 import { visibleSessionTitle } from './chatMessagePresentation';
 import { ForkConversationDialog } from './ForkConversationDialog';
@@ -151,7 +151,7 @@ export const Sidebar = React.memo(function Sidebar(props: SidebarProps) {
         if (event.key === 'Enter') { event.preventDefault(); saveTitle(session.id, rowKey); }
         if (event.key === 'Escape') { event.preventDefault(); editingRef.current = null; setEditingId(null); }
       }}/>
-      : <><div className="session-main">
+      : <><FileText size={14} className="session-document" aria-hidden="true"/><div className="session-main">
           <div className="session-title-row">{session.pinnedAt && <Pin size={11} className="session-pin" aria-label={t('runtime.pinned')}/>}<span className={`session-title ${(session.activityVersion || 0) > (session.readVersion || 0) ? 'is-unread' : ''}`} title={visibleSessionTitle(session.title, t('sidebar.newChat'))}>{visibleSessionTitle(session.title, t('sidebar.newChat'))}</span>
             {!showProject && status && <small className="session-run-status" data-session-status={status}>{t(`chat.runStatus.${status === 'waiting_approval' ? 'waitingApproval' : status}`)}</small>}
             {showProject && <time className="session-updated" dateTime={date.toISOString()} title={date.toLocaleString()}>{dateLabel}</time>}</div>
@@ -165,7 +165,7 @@ export const Sidebar = React.memo(function Sidebar(props: SidebarProps) {
   </div>;
   };
   return <div className="sidebar sidebar-shell session-browser">
-    <div className="sidebar-header"><button type="button" disabled={props.disabled} className="new-chat-btn" onClick={props.handleCreateSession} title={`${t('sidebar.newChat')} · ${props.shortcutModifierLabel}+N`}><IconPlus size={16}/><span>{t('sidebar.newChat')}</span><kbd>{props.shortcutModifierLabel}N</kbd></button></div>
+    <div className="sidebar-header"><button type="button" disabled={props.disabled} className="new-chat-btn" onClick={props.handleCreateSession} title={`${t('sidebar.newChat')} · ${props.shortcutModifierLabel}+N`}><SquarePen size={16}/><span>{t('sidebar.newChat')}</span><kbd>{props.shortcutModifierLabel}N</kbd></button></div>
     <div className="sidebar-tools"><div className="sidebar-search"><IconSearch size={14}/><input ref={searchInputRef} type="text" className="sidebar-search-input"
       disabled={props.disabled} value={props.searchText} onChange={(event) => props.setSearchText(event.target.value)} placeholder={t('sidebar.searchPlaceholder')}
       title={`${t('sidebar.searchPlaceholder')} · ${props.shortcutModifierLabel}+K`} onKeyDown={(event) => {

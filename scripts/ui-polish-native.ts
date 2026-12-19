@@ -1,4 +1,4 @@
-import {app,BrowserWindow} from 'electron';
+import {app,BrowserWindow,nativeTheme} from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -18,6 +18,43 @@ app.whenReady().then(async()=>{
   try{
     await window.loadFile(path.join(output,'index.html'),{query:{'workbench-preview':'completed'}});
     assert(await wait(`document.querySelector('[data-nav-tab=settings]')`),'actual workbench mounts with synthetic bridge');
+    assert(await wait("document.querySelector('.task-project-name')?.textContent==='KairoPilot'"),'breadcrumb shows the active project');
+    await click('.project-node-toggle');
+    assert(await wait("document.querySelector('.project-node .session-item.active')"),'active project expands to the selected session');
+    await click('.workbench-panel-buttons button:last-child');
+    assert(await wait("document.querySelector('.workbench-results')"),'results open from the title bar');
+    assert(await wait("document.querySelector('.result-file')"),'current artifact is available');
+    await click('.result-file');
+    assert(await wait("document.querySelector('.result-preview h1')?.textContent==='研究摘要'"),'markdown opens inside results');
+    for(const theme of ['light','dark','system'] as const){
+      await js(`window.dispatchEvent(new CustomEvent('kairopilot:appearance-theme-changed',{detail:'${theme}'}))`);
+      for(const system of ['dark','light'] as const){
+        nativeTheme.themeSource=system;
+        const expected=theme==='system'?system:theme;
+        assert(await wait(`document.documentElement.dataset.themePreference==='${theme}' && document.documentElement.dataset.theme==='${expected}' && matchMedia('(prefers-color-scheme: dark)').matches===${system==='dark'}`),`theme ${theme} with OS ${system}`);
+      }
+      if(theme==='system')break;
+      for(const width of [1440,1100,980]){
+        window.setContentSize(width,900);
+        await new Promise(resolve=>setTimeout(resolve,150));
+        await js("Promise.all(document.getAnimations().filter(a=>a.effect?.getTiming().iterations===1).map(a=>a.finished.catch(()=>{})))");
+        const layout=await js(`(()=>{
+          const rect=s=>document.querySelector(s).getBoundingClientRect();
+          const panel=rect('.workbench-auxiliary'),tabs=rect('.workbench-panel-buttons'),chat=rect('.chat-workspace-main');
+          return {width:innerWidth,offset:tabs.left-panel.left,chat:chat.width,right:panel.right,close:rect('.panel-close').right};
+        })()`);
+        metrics.push(layout);
+        assert(await js(`[...document.querySelectorAll('.result-preview .file-preview-topbar button svg')].every(icon=>icon.getBoundingClientRect().width>=14)`),'preview controls retain their icon size');
+        await capture(`workspace-${theme}-${width}`);
+        assert(layout.right<=layout.width+1 && layout.close<=layout.width && (width<=1000 ? layout.chat===0 : layout.chat>=440 && Math.abs(layout.offset)<3),`workbench panel alignment ${theme} ${width}`);
+      }
+    }
+    nativeTheme.themeSource='system';
+    await click('.result-back');
+    assert(await wait("document.querySelector('.result-file')"),'return to the results list');
+    await click('.panel-close');
+    assert(await wait("!document.querySelector('.workbench-auxiliary') && document.querySelector('.chat-workspace-main').clientWidth>0"),'closing the narrow panel restores chat');
+    window.setContentSize(1440,900);
     await click('[data-nav-tab=settings]');assert(await wait(`document.querySelector('[data-settings-section=general]')`),'settings navigation opens');
     await click('[data-settings-section=general]');assert(await wait(`document.querySelector('.settings-panel [role=combobox]')`),'general settings load');
     for(const theme of ['light','dark']){

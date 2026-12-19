@@ -22,7 +22,7 @@ import type { ComposerHandle } from './hooks/useTaskDraft';
 import type { ContextReference } from '../shared/contracts';
 import { TaskResultsPanel } from './components/TaskResultsPanel';
 import { isRunUnsettled } from './hooks/runtimeEventUtils';
-import { Menu, FolderOpen, FileCheck2, X } from 'lucide-react';
+import { PanelLeft, FolderOpen, FileCheck2, X } from 'lucide-react';
 import { useAppController } from './hooks/useAppController';
 import { useTranslation } from './hooks/useTranslation';
 import { KAIRO_EVENT, KAIRO_INVOKE } from '../shared/ipc';
@@ -118,6 +118,7 @@ function App() {
 
   const baseExecutionConfig = agents[0] || null;
   const activeSession = sessions.find((session) => session.id === activeSessionId);
+  const [activeProjectName, setActiveProjectName] = useState('');
   const taskTitle = visibleSessionTitle(activeSession?.title, t('workbench.newTask'));
   const taskSettings = activeSession?.executionSettings;
   const activeAgent = useMemo(() => baseExecutionConfig && ({
@@ -320,7 +321,7 @@ function App() {
         const bounds = chatWorkspaceRef.current.getBoundingClientRect();
         const nextWidth = Math.max(280, Math.min(720, bounds.right - event.clientX));
         pendingWidth = nextWidth;
-        chatWorkspaceRef.current.style.setProperty('--preview-width', `${nextWidth}px`);
+        chatWorkspaceRef.current.closest<HTMLElement>(".workbench-app")?.style.setProperty('--preview-width', `${nextWidth}px`);
       }
     };
 
@@ -379,7 +380,7 @@ function App() {
 
   const sidebar = useMemo(() => ({
     projectNavigation: {
-      agentId: activeAgentId, projectId: activeSession?.projectId, disabled: navigationLocked,
+      agentId: activeAgentId, projectId: activeSession?.projectId, onActiveProjectChange: setActiveProjectName, disabled: navigationLocked,
       onDeleted: handleProjectDeleted, onSelect: handleSelectProject, onCreateSession: handleCreateProjectSession,
       onError: handleProjectError, onBusyChange: setIsProjectPending
     },
@@ -393,18 +394,23 @@ function App() {
     handleSelectSessionWithReset, handleDeleteSession, handleUpdateSessionTitle, focusSessionSearchToken, shortcutModifierLabel]);
 
   return (
-    <div className={`app-container workbench-app ${isSidebarCollapsed && !isSettingsPage ? 'is-navigation-collapsed' : ''} ${isSettingsPage ? 'is-settings-page' : ''}`} data-platform={navigator.platform.startsWith('Mac') ? 'mac' : 'other'} data-quitting={isQuitPending} aria-busy={isQuitPending}>
+    <div style={{ ['--preview-width' as string]: `${previewWidth}px` }} className={`app-container workbench-app ${isSidebarCollapsed && !isSettingsPage ? 'is-navigation-collapsed' : ''} ${isSettingsPage ? 'is-settings-page' : ''}`} data-platform={navigator.platform.startsWith('Mac') ? 'mac' : 'other'} data-quitting={isQuitPending} aria-busy={isQuitPending}>
 
       <header className="workbench-topbar" data-global-titlebar aria-label={t('ui.windowBar')}>
         {!isSettingsPage&&<>
-          <div className="workbench-sidebar-toolbar"><button type="button" data-toggle-sidebar className="workbench-icon-button" title={t('workbench.toggleSidebar')} aria-label={t('workbench.toggleSidebar')} aria-expanded={!isSidebarCollapsed} onClick={()=>setIsSidebarCollapsed(value=>!value)}><Menu size={18}/></button></div>
+          <div className="workbench-sidebar-toolbar"><button type="button" data-toggle-sidebar className="workbench-icon-button" title={t('workbench.toggleSidebar')} aria-label={t('workbench.toggleSidebar')} aria-expanded={!isSidebarCollapsed} onClick={()=>setIsSidebarCollapsed(value=>!value)}><PanelLeft size={18}/></button></div>
           <div className="workbench-main-toolbar">
-          <div className="workbench-task-header"><FolderOpen size={18} aria-hidden="true"/><h1 title={workspacePath?`${taskTitle} · ${workspacePath}`:taskTitle}>{taskTitle}</h1>
+          <div className="workbench-task-header">{activeSession?.projectId && activeProjectName && <>
+            <span className="task-project-name" title={activeProjectName}>{activeProjectName}</span>
+            <span className="task-project-separator" aria-hidden="true">/</span>
+          </>}<h1 title={workspacePath?`${taskTitle} · ${workspacePath}`:taskTitle}>{taskTitle}</h1>
           {activeSession&&<TaskTitleMenu key={activeSession.id} task={activeSession} disabled={navigationLocked} onRename={async title=>{const result=await window.kairo.invoke(KAIRO_INVOKE.chatUpdateSessionTitle,{sessionId:activeSession.id,title});if(!result.success)throw new Error(result.error);await refreshTasks();}} onArchive={()=>void handleArchiveTaskWithFilter(activeSession.id,!activeSession.archivedAt)} onDelete={event=>void handleDeleteSession(event,activeSession.id)}/>}</div>
           <span className="titlebar-spacer"/>
-          <div className="workbench-panel-buttons">{([
+          <div className={`workbench-panel-buttons ${hasPreview && !previewExpanded ? 'is-docked' : ''}`}>{([
             ['files',FolderOpen,t('workbench.files')],['results',FileCheck2,t('workbench.results')]
-          ] as const).map(([id,Icon,label])=><button key={id} type="button" aria-label={label} aria-controls={auxiliaryPanel===id?'workbench-auxiliary-panel':undefined} aria-expanded={auxiliaryPanel===id} aria-pressed={auxiliaryPanel===id} onClick={()=>{setPreviewExpanded(false);setAuxiliaryPanel(current=>current===id?null:id);}} title={label}><Icon size={18}/></button>)}</div>
+          ] as const).map(([id,Icon,label])=><button key={id} type="button" aria-label={label} aria-controls={auxiliaryPanel===id?'workbench-auxiliary-panel':undefined} aria-expanded={auxiliaryPanel===id} aria-pressed={auxiliaryPanel===id} onClick={()=>{setPreviewExpanded(false);setAuxiliaryPanel(current=>current===id?null:id);}} title={label}><Icon size={17}/><span>{label}</span></button>)}
+          </div>
+          {hasPreview && <button type="button" className="workbench-icon-button panel-close" onClick={() => { setPreviewExpanded(false); setAuxiliaryPanel(null); }} aria-label={t('common.close')}><X size={16}/></button>}
           </div>
         </>}
       </header>
@@ -417,15 +423,15 @@ function App() {
         <div className="workspace-area" ref={workspaceAreaRef}>
         {mountedTabs.chat && <main className={`workbench-task ${activeTab !== 'chat' ? 'app-panel-hidden' : ''}`}>
           {activeSession?.archivedAt && <div className="workbench-archive-banner"><span>{t('workbench.archivedHint')}</span><button type="button" disabled={navigationLocked} onClick={() => void handleArchiveTaskWithFilter(activeSession.id, false)}>{t('workbench.restoreTask')}</button></div>}
-          <div ref={chatWorkspaceRef} className={`chat-workspace ${hasPreview ? 'has-preview' : ''} ${hasPreview && previewExpanded ? 'is-preview-expanded' : ''}`} style={{ ['--preview-width' as string]: `${previewWidth}px` }}>
+          <div ref={chatWorkspaceRef} className={`chat-workspace ${hasPreview ? 'has-preview' : ''} ${hasPreview && previewExpanded ? 'is-preview-expanded' : ''}`}>
             <div className="chat-workspace-main">
               <ChatInterface run={sessionContext.latestRun} onResumeRun={handleResumeRun} onCancelRun={handleCancelRun} approvalRequest={confirmationRequest?.sessionId===activeSessionId?confirmationRequest:null} onApprove={handleConfirm} onDeny={handleDeny} approvalBusy={isRequestPending} canQueue={!navigationLocked&&!isQuitPending&&!activeSession?.archivedAt} taskSettings={activeSession?.executionSettings} onTaskChanged={refreshTasks} isQuitPending={isQuitPending} composerRef={composerRef} onViewReference={handleViewReference} key={`${activeAgentId}:${activeSessionId}`} input={input} setInput={setInput} loading={loading} handleSend={handleSend} models={models} activeAgent={activeAgent} activeModelId={activeAgent?.model || null} focusInputToken={focusChatInputToken} onModelChange={model=>void updateTaskConfig({model})} onOpenModelSettings={() => openConfig('model')} onProfileChange={executionProfile=>void updateTaskConfig({executionProfile})} sessionId={activeSessionId} isRunBlocked={navigationLocked || isRequestPending || isRunUnsettled(activeSession?.runStatus ? {status: activeSession.runStatus} : null) || isRunUnsettled(sessionContext.latestRun) || Boolean(activeSession?.archivedAt)} viewKey={taskKey} viewCache={taskViews.current} />
             </div>
             {hasPreview && !previewExpanded && <div className="workspace-divider workspace-divider-preview" onMouseDown={() => setResizeTarget('preview')} />}
-            {hasPreview && <aside id="workbench-auxiliary-panel" className="workbench-auxiliary">
-              <div className="workbench-auxiliary-header"><strong>{t(`workbench.${auxiliaryPanel}`)}</strong><button type="button" className="workbench-icon-button" onClick={() => setAuxiliaryPanel(null)} aria-label={t('common.close')}><X size={16} /></button></div>
+            {hasPreview && <aside id="workbench-auxiliary-panel" aria-label={t(`workbench.${auxiliaryPanel}`)} className="workbench-auxiliary">
+
               {auxiliaryPanel === 'files' && <WorkbenchFiles taskKey={taskKey} workspacePath={workspacePath} directoryPath={view.directoryPath} filePath={previewFilePath} expanded={previewExpanded} disabled={navigationLocked || !activeSessionId || Boolean(activeSession?.archivedAt)} onSelectFile={(path) => { setPreviewFilePath(path); setPreviewExpanded(false); }} onReference={handleReference} onRoot={() => updateView({ directoryPath: undefined })} onToggleExpand={() => setPreviewExpanded((value) => !value)}/>}
-              {auxiliaryPanel === 'results' && <TaskResultsPanel onReference={navigationLocked||activeSession?.archivedAt?undefined:async(path)=>{await handleReference(path);setFocusChatInputToken(token=>token+1);}} acceptance={sessionContext.latestRun?.executionContext?.acceptance} key={taskKey} run={sessionContext.latestRun} sessionId={activeSessionId} onOpenFile={(path) => { setPreviewFilePath(path); setAuxiliaryPanel('files'); }} />}
+              {auxiliaryPanel === 'results' && <TaskResultsPanel onReference={navigationLocked||activeSession?.archivedAt?undefined:async(path)=>{await handleReference(path);setFocusChatInputToken(token=>token+1);}} acceptance={sessionContext.latestRun?.executionContext?.acceptance} key={taskKey} run={sessionContext.latestRun} sessionId={activeSessionId} onOpenFile={(path, expanded = false) => { setPreviewExpanded(expanded); updateView({previewFilePath:path, auxiliaryPanel:'files'}); }} />}
             </aside>}
           </div>
         </main>}

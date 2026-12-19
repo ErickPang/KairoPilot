@@ -19,7 +19,7 @@ export function applyAppearanceTheme(theme: AppearanceTheme) {
   const resolvedTheme = resolveTheme(theme);
   document.documentElement.dataset.theme = resolvedTheme;
   document.documentElement.dataset.themePreference = theme;
-  document.documentElement.style.colorScheme = resolvedTheme;
+  document.documentElement.style.colorScheme = resolvedTheme === 'dark' ? 'dark' : 'light';
 }
 
 export function emitAppearanceThemeChanged(theme: AppearanceTheme) {
