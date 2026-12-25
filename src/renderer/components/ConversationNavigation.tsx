@@ -1,26 +1,30 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { ConversationNavigationEntry } from '../../shared/contracts';
 import type { useConversationFeed } from '../hooks/useConversationFeed';
 import { useConversationNavigation } from '../hooks/useConversationNavigation';
 import { useTranslation } from '../hooks/useTranslation';
 
-interface Props {
+type Feed = ReturnType<typeof useConversationFeed>;
+interface Props extends Pick<Feed, 'navigationTarget' | 'finishNavigation' | 'jumpTo'> {
   sessionId: string | null;
-  feed: ReturnType<typeof useConversationFeed>;
+  page: Feed['navigationPage'];
   containerRef: RefObject<HTMLDivElement>;
   onNavigate?: () => void;
 }
 
-export function ConversationNavigation({ sessionId, feed, containerRef, onNavigate }: Props) {
+export const ConversationNavigation = memo(function ConversationNavigation({
+  sessionId, page, navigationTarget, finishNavigation, jumpTo, containerRef, onNavigate
+}: Props) {
   const { t } = useTranslation();
-  const index = useConversationNavigation(sessionId, feed.data);
+  const index = useConversationNavigation(sessionId, page);
+  // The sections are keyed by run ID. ResizeObserver already tracks content size changes.
+  const sectionOrder = JSON.stringify(page?.rounds.map(round => round.run.id));
   const [active, setActive] = useState('');
   const [preview, setPreview] = useState<{ entry: ConversationNavigationEntry; top: number }>();
   const [highlight, setHighlight] = useState('');
   const railRef = useRef<HTMLElement>(null);
   const tooltipId = useId();
-  const { navigationTarget, finishNavigation } = feed;
 
   useEffect(() => { setPreview(undefined); setActive(''); setHighlight(''); }, [sessionId]);
   useEffect(() => {
@@ -45,7 +49,7 @@ export function ConversationNavigation({ sessionId, feed, containerRef, onNaviga
     container.addEventListener('scroll', schedule, { passive: true });
     schedule();
     return () => { cancelAnimationFrame(frame); resize.disconnect(); container.removeEventListener('scroll', schedule); };
-  }, [containerRef, feed.data]);
+  }, [containerRef, sessionId, sectionOrder]);
 
   useEffect(() => {
     if (!navigationTarget) return;
@@ -56,7 +60,7 @@ export function ConversationNavigation({ sessionId, feed, containerRef, onNaviga
     container.scrollTo({ top: container.scrollTop + round.getBoundingClientRect().top - container.getBoundingClientRect().top - 24, behavior: 'instant' });
     setHighlight(navigationTarget.runId);
     finishNavigation();
-  }, [navigationTarget, containerRef, feed.data, finishNavigation]);
+  }, [navigationTarget, containerRef, page, finishNavigation]);
   useEffect(() => {
     const container = containerRef.current;
     if (!highlight || !container) return;
@@ -72,12 +76,21 @@ export function ConversationNavigation({ sessionId, feed, containerRef, onNaviga
     rail.scrollTop = Math.max(0, button.offsetTop - rail.clientHeight / 2);
   }, [active, index.entries.length]);
 
-  const showPreview = (entry: ConversationNavigationEntry, button: HTMLButtonElement) => {
-    const viewport = containerRef.current?.parentElement;
-    if (!viewport) return;
-    const offset = button.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
-    setPreview({ entry, top: Math.max(8, Math.min(offset - 40, viewport.clientHeight - 130)) });
-  };
+  const previewId = preview?.entry.runId;
+  const buttons = useMemo(() => {
+    const showPreview = (entry: ConversationNavigationEntry, button: HTMLButtonElement) => {
+      const viewport = containerRef.current?.parentElement;
+      if (!viewport) return;
+      const offset = button.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+      setPreview({ entry, top: Math.max(8, Math.min(offset - 40, viewport.clientHeight - 130)) });
+    };
+    return index.entries.map(entry => <button key={entry.runId} type="button" data-navigation-run={entry.runId}
+        className={`conversation-navigation-tick${previewId === entry.runId ? ' is-previewed' : ''}`} aria-current={active === entry.runId ? 'location' : undefined}
+        aria-label={t('conversation.jump', { question: entry.question || t('conversation.attachment') })}
+        aria-describedby={previewId === entry.runId ? tooltipId : undefined}
+        onMouseEnter={event => showPreview(entry, event.currentTarget)} onFocus={event => showPreview(entry, event.currentTarget)} onBlur={() => setPreview(undefined)}
+        onClick={() => { onNavigate?.(); jumpTo(entry.runId); setPreview(undefined); }}><span/></button>);
+  }, [active, containerRef, index.entries, jumpTo, onNavigate, previewId, t, tooltipId]);
   if (!index.entries.length && !index.error) return null;
   const previewEntry = preview && (index.entries.find(entry => entry.runId === preview.entry.runId) || preview.entry);
   const status = (entry: ConversationNavigationEntry) => t(
@@ -96,16 +109,11 @@ export function ConversationNavigation({ sessionId, feed, containerRef, onNaviga
       }}>
       {index.before && <button type="button" className="conversation-navigation-more" disabled={index.loadingEarlier} onClick={() => void index.earlier()} aria-label={t('conversation.earlier')} title={t('conversation.earlier')}>⋯</button>}
       {index.error && <button type="button" className="conversation-navigation-more" onClick={index.retry} aria-label={t('conversation.retry')} title={t('conversation.retry')}>!</button>}
-      {index.entries.map(entry => <button key={entry.runId} type="button" data-navigation-run={entry.runId}
-        className={`conversation-navigation-tick${preview?.entry.runId === entry.runId ? ' is-previewed' : ''}`} aria-current={active === entry.runId ? 'location' : undefined}
-        aria-label={t('conversation.jump', { question: entry.question || t('conversation.attachment') })}
-        aria-describedby={preview?.entry.runId === entry.runId ? tooltipId : undefined}
-        onMouseEnter={event => showPreview(entry, event.currentTarget)} onFocus={event => showPreview(entry, event.currentTarget)} onBlur={() => setPreview(undefined)}
-        onClick={() => { onNavigate?.(); feed.jumpTo(entry.runId); setPreview(undefined); }}><span/></button>)}
+      {buttons}
     </nav>
     {preview && previewEntry && <div id={tooltipId} role="tooltip" className="conversation-navigation-preview" style={{ top: preview.top }}>
       <strong>{previewEntry.question.replace(/\s+/g, ' ').trim() || t('conversation.attachment')}</strong>
       <p>{previewEntry.status === 'completed' ? previewEntry.answer.replace(/\s+/g, ' ').trim() || status(previewEntry) : status(previewEntry)}</p>
     </div>}
   </>;
-}
+});

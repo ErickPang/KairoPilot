@@ -74,6 +74,7 @@ type RuntimeToolCallHandlerResult =
   | { type: 'waiting_approval'; approvalId: string };
 
 interface ExecuteRunEngineParams {
+  previousHistory?: readonly ChatMessage[];
   beforeModelStep?: (iterations: number) => Promise<void>;
   hasPendingInput?: () => boolean;
   onRequestAdmitted?: (metadata: ContextAssemblyMetadata) => void;
@@ -117,6 +118,33 @@ export async function executeRunEngine(params: ExecuteRunEngineParams): Promise<
     params.settleToolCalls?.();
     return finalizeInterruptedCheckpoint(state);
   };
+  // Providers may restart numbering on each request. Resolve collisions before
+  // history, checkpoints, approvals and dispatch observe the response.
+  let usedCallIds: Set<string> | undefined;
+  let nextCallId = 0;
+  function identifyCalls(message: ChatMessage, context: ChatMessage[]): ChatMessage {
+    if (!message.tool_calls?.length) return message;
+    if (!usedCallIds) {
+      usedCallIds = new Set();
+      for (const item of params.previousHistory ?? context) {
+        if (item.tool_call_id) usedCallIds.add(item.tool_call_id);
+        for (const call of item.tool_calls ?? []) if (typeof call.id === 'string') usedCallIds.add(call.id);
+      }
+    }
+    const used = usedCallIds;
+    const reserved = new Set(message.tool_calls.map(call => call.id));
+    const calls = message.tool_calls.map(call => {
+      if (typeof call.id === 'string' && call.id && !used.has(call.id)) {
+        used.add(call.id);
+        return call;
+      }
+      let id: string;
+      do { id = 'call_kairo_' + nextCallId++; } while (used.has(id) || reserved.has(id));
+      used.add(id);
+      return { ...call, id };
+    });
+    return { ...message, tool_calls: calls };
+  }
   let finalResponse = '';
   let iterations = options?.iterations ?? 0;
   const maxIterations = options?.maxIterations;
@@ -245,7 +273,7 @@ export async function executeRunEngine(params: ExecuteRunEngineParams): Promise<
         stepId: modelStep.id
       });
     }
-    const response = modelCall.message;
+    const response = identifyCalls(modelCall.message, context);
     if(options?.executionContext?.phase==='planning' && response.tool_calls?.some(call=>{
       const name=(call.function as {name?:string}|undefined)?.name;
       return !name||!PLANNING_TOOLS.has(name)||!iterationTools.some(tool=>tool.name===name);

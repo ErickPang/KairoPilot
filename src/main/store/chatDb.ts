@@ -1,5 +1,12 @@
 import type Database from 'better-sqlite3';
-/** Create the complete schema once; subsequent starts validate without repairing it. */
+// SQLite appends rowid to this key, matching the cursor within one session.
+const HISTORY_INDEX = 'CREATE INDEX IF NOT EXISTS idx_runs_history ON runs(session_id)';
+
+// Keep hidden tool payloads out of the paging index without reading message bodies on insert.
+const MESSAGE_PAGE_INDEX = `CREATE INDEX IF NOT EXISTS idx_messages_page
+  ON messages(session_id, timestamp) WHERE role IN ('user','assistant')`;
+
+/** Validate schema 7 before installing its additive history indexes. */
 export function initializeChatDatabase(database: Database.Database) {
  const tables=database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as Array<{name:string}>;
  if(tables.some(table=>table.name!=='audit_logs')) {
@@ -17,6 +24,8 @@ export function initializeChatDatabase(database: Database.Database) {
   }
   const objects=new Set((database.prepare("SELECT name FROM sqlite_master WHERE type IN ('index','trigger')").all() as Array<{name:string}>).map(item=>item.name));
   if(REQUIRED_OBJECTS.some(name=>!objects.has(name)))throw new Error('Incomplete database indexes or triggers.');
+  if (!objects.has('idx_runs_history')) database.exec(HISTORY_INDEX);
+  if (!objects.has('idx_messages_page')) database.exec(MESSAGE_PAGE_INDEX);
   return;
  }
  database.transaction(()=>{database.exec(`
@@ -225,7 +234,10 @@ CREATE TABLE IF NOT EXISTS session_approval_grants (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     context TEXT NOT NULL, operation TEXT NOT NULL,
     approval_id TEXT NOT NULL REFERENCES approval_records(id) ON DELETE CASCADE,
-    PRIMARY KEY(session_id,context,operation));`);})();
+    PRIMARY KEY(session_id,context,operation));`);
+   database.exec(HISTORY_INDEX);
+   database.exec(MESSAGE_PAGE_INDEX);
+ })();
 }
 
 // Earlier schema-7 databases added columns using ALTER TABLE and retained these unused fields.

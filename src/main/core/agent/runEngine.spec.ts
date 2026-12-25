@@ -47,6 +47,38 @@ describe('executeRunEngine', () => {
     chatStoreMocks.createRunStep.mockReturnValue({ id: 'step-1' });
   });
 
+  it('resolves reused provider IDs before recording, batching and waiting for approval', async () => {
+    const call = (id:string) => ({id,function:{name:'probe',arguments:'{}'}});
+    const raw = [call('old'),call('dup'),call('dup'),call('call_kairo_0')];
+    const previousHistory: ChatMessage[] = [
+      {role:'assistant',content:'',tool_calls:[call('old')]},
+      {role:'tool',content:'result',tool_call_id:'old'}
+    ];
+    const history: ChatMessage[] = [{role:'user',content:'current'}];
+    const dispatched: string[][] = [];
+    const chat = vi.fn().mockResolvedValueOnce({role:'assistant',content:'',tool_calls:raw})
+      .mockResolvedValueOnce({role:'assistant',content:'',tool_calls:[call('dup')]});
+    const result = await executeRunEngine({
+      llm:{chat} as unknown as LLMProvider,tools:[],runId:'r',userInput:'current',previousHistory,
+      buildModelContext:()=>({messages:[...history],metadata:createEmptyMetadata('')}),
+      handleToolCall:vi.fn(),handleToolBatch:async calls=>{
+        dispatched.push(calls.map(item=>item.call.id));
+        if(dispatched.length===2)return {type:'waiting_approval',approvalId:'p'};
+        for(const {call} of calls)history.push({role:'tool',content:'ok',tool_call_id:call.id});
+        return {type:'continue'};
+      },
+      persistSnapshot:vi.fn(),emitUpdate:vi.fn(),pushHistory:m=>{history.push(m);},shouldBlockSensitiveDisclosure:()=>false
+    });
+    expect(result.status).toBe('waiting_approval');
+    expect(new Set(['old',...dispatched.flat()]).size).toBe(6);
+    expect(raw.map(item=>item.id)).toEqual(['old','dup','dup','call_kairo_0']);
+    expect(dispatched[0][1]).toBe('dup');
+    expect(dispatched[0][3]).toBe('call_kairo_0');
+    expect(history.filter(m=>m.tool_calls).map(m=>m.tool_calls?.map(c=>c.id))).toEqual(dispatched);
+    for(const ids of dispatched)expect(chatStoreMocks.updateRunStep).toHaveBeenCalledWith('step-1',
+      expect.objectContaining({output:expect.objectContaining({toolCallIds:ids})}));
+  });
+
   it.each([false, true])('continues after insufficient search results, respecting fallback approval (required=%s)', async requiresApproval => {
     const history: ChatMessage[] = [{ role: 'user', content: '/search 今日新闻' }];
     const chat = vi.fn()

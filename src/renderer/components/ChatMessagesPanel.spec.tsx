@@ -33,7 +33,7 @@ describe('conversation process', () => {
 
 function StreamingMessage({ status, content, role = 'draft', skillMentions }: { status: string; content: string; role?: 'draft' | 'user'; skillMentions?: SkillMention[] }) {
  const { t } = useTranslation();
- const feed: ComponentProps<typeof ChatMessagesPanel>['feed'] = { before: undefined, isHistory: false, navigationTarget: undefined, finishNavigation: ()=>{}, jumpTo: ()=>{}, earlier: ()=>{}, recent: ()=>{}, error: '', refresh: ()=>{}, data: { rounds: [{ run: { ...run, status: 'running' }, items: [{ id: 'text', runId: run.id, sequence: 1, kind: role, content, status, skillMentions }] }] } };
+ const feed: ComponentProps<typeof ChatMessagesPanel>['feed'] = { navigationPage: undefined, before: undefined, isHistory: false, navigationTarget: undefined, finishNavigation: ()=>{}, jumpTo: ()=>{}, earlier: ()=>{}, recent: ()=>{}, error: '', refresh: ()=>{}, data: { rounds: [{ run: { ...run, status: 'running' }, items: [{ id: 'text', runId: run.id, sequence: 1, kind: role, content, status, skillMentions }] }] } };
  return <ChatMessagesPanel sessionId="s" run={{ ...run, status: 'running' }} feed={feed} containerRef={{ current: null }} messagesEndRef={{ current: null }} onViewReference={()=>{}} loading t={t} markdownComponents={{}} toRenderableMarkdown={text=>text||''}/>;
 }
 

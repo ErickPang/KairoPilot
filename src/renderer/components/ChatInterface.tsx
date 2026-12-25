@@ -140,6 +140,11 @@ export const ChatInterface = React.memo(function ChatInterface({
   const wasViewingHistory = React.useRef(false);
   const autoScrollFrameRef = React.useRef<number | null>(null);
   const autoScrollTimeoutRef = React.useRef<number | null>(null);
+  const stopAutoScroll = React.useCallback(() => {
+    shouldAutoScrollRef.current = false;
+    if (autoScrollTimeoutRef.current !== null) { window.clearTimeout(autoScrollTimeoutRef.current); autoScrollTimeoutRef.current = null; }
+    if (autoScrollFrameRef.current !== null) { window.cancelAnimationFrame(autoScrollFrameRef.current); autoScrollFrameRef.current = null; }
+  }, []);
   const lastAutoScrollAtRef = React.useRef(0);
   const activeProfile = activeAgent?.permissions.executionProfile;
   const actualMode = activeAgent?.permissions.policy.approvalMode;
@@ -514,11 +519,7 @@ export const ChatInterface = React.memo(function ChatInterface({
 
 
       <ChatMessagesPanel
-        onNavigate={() => {
-          shouldAutoScrollRef.current = false;
-          if (autoScrollTimeoutRef.current !== null) { window.clearTimeout(autoScrollTimeoutRef.current); autoScrollTimeoutRef.current = null; }
-          if (autoScrollFrameRef.current !== null) { window.cancelAnimationFrame(autoScrollFrameRef.current); autoScrollFrameRef.current = null; }
-        }}
+        onNavigate={stopAutoScroll}
         onViewReference={onViewReference}
         containerRef={messagesContainerRef}
         sessionId={sessionId} run={currentRun} feed={conversation}

@@ -5,6 +5,46 @@ const databases: Database.Database[]=[];
 function fresh(){const db=new Database(':memory:');databases.push(db);return db;}
 afterEach(()=>{databases.splice(0).forEach(db=>db.close());});
 describe('current schema initialization boundary',()=>{
+ it('installs the message page index on existing data without invalidating message cursors',()=>{
+  const db=fresh();initializeChatDatabase(db);
+  db.exec(`DROP INDEX idx_messages_page;
+    INSERT INTO sessions(id,title,created_at,updated_at) VALUES('s','Task',1,2);
+    INSERT INTO messages(rowid,id,session_id,role,content,timestamp)
+    VALUES(7,'a','s','user','prompt',5),(15,'b','s','tool','hidden',5),(31,'c','s','assistant','answer',5)`);
+  const snapshot=()=>db.prepare('SELECT rowid,* FROM messages ORDER BY rowid').all();
+  const before=snapshot();
+  initializeChatDatabase(db);
+  expect(snapshot()).toEqual(before);
+  expect(db.prepare(`SELECT rowid FROM messages INDEXED BY idx_messages_page
+    WHERE session_id='s' AND role IN ('user','assistant') ORDER BY timestamp DESC,rowid DESC`).all())
+    .toEqual([{rowid:31},{rowid:7}]);
+  const exec=vi.spyOn(db,'exec');
+  initializeChatDatabase(db);
+  expect(exec).not.toHaveBeenCalled();
+ });
+ it('adds only the history index to a valid pre-index database without changing cursors',()=>{
+  const db=fresh();initializeChatDatabase(db);
+  db.exec(`DROP INDEX idx_runs_history;
+    INSERT INTO sessions(id,title,created_at,updated_at) VALUES('s','Task',1,2);
+    INSERT INTO runs(rowid,id,session_id,agent_id,goal,user_input,status,created_at,updated_at)
+    VALUES(41,'r','s','a','g','i','completed',1,2)`);
+  const snapshot=()=>db.prepare('SELECT rowid,* FROM runs').all();
+  const before=snapshot();
+  initializeChatDatabase(db);
+  expect(db.pragma('index_info(idx_runs_history)')).toMatchObject([{name:'session_id'}]);
+  expect(snapshot()).toEqual(before);
+  expect(db.pragma('integrity_check',{simple:true})).toBe('ok');
+  const exec=vi.spyOn(db,'exec');
+  initializeChatDatabase(db);
+  expect(exec).not.toHaveBeenCalled();
+ });
+ it('rejects invalid databases before installing the optional history index',()=>{
+  const db=fresh();initializeChatDatabase(db);
+  db.exec('DROP INDEX idx_runs_history; DROP INDEX idx_runs_session_updated_at');
+  const exec=vi.spyOn(db,'exec');
+  expect(()=>initializeChatDatabase(db)).toThrow('Incomplete database indexes or triggers');
+  expect(exec).not.toHaveBeenCalled();
+ });
  it('creates the complete schema once and performs no schema writes on restart',()=>{
   const db=fresh();initializeChatDatabase(db);
   expect(db.prepare("SELECT name FROM sqlite_master WHERE name IN ('conversation_items','session_approval_grants')").all()).toHaveLength(2);

@@ -2,7 +2,7 @@ import { recordAuxiliaryUsage } from '../../store/intelligence';
 import { hasCompleteUsage } from './modelAttempt';
 import { PromptLifecycle, promptRevision, type PromptSection } from '../context/promptLifecycle';
 import { toolDefinitionHash } from './toolStep';
-import { recoverToolResults } from './toolRecovery';
+import { toolRepairCandidates, recoverToolResults } from './toolRecovery';
 import { executeToolBatch } from './toolBatch';
 import { ITERATION_LIMIT_REACHED } from '../../../shared/runLimits';
 import { cancelSuspendedRun } from './cancelSuspendedRun';
@@ -26,7 +26,7 @@ import {
   prepareApprovalResume,
   RuntimeSnapshot
 } from './approvalCoordinator';
-import { assembleRuntimeContext } from '../context/assembler';
+import { ACTIVE_TASK_STEP_LIMIT, assembleRuntimeContext } from '../context/assembler';
 import { LLMProvider, ChatMessage, ToolDefinition } from '../llm/types';
 import { PermissionGuard, redactSensitiveValue } from '../security/permissions';
 import {
@@ -535,6 +535,7 @@ export class AgentRuntime {
   }) {
     const { runId, userInput, onUpdate, options } = params;
     const result = await executeRunEngine({
+      previousHistory: this.history,
       llm: this.llm,
       tools: this.capabilityOrchestrator.getExposedTools(),
       getTools: () => this.capabilityOrchestrator.getExposedTools(),
@@ -573,6 +574,7 @@ export class AgentRuntime {
         return this.buildModelContext(currentRunId, sessionId, { consumeRuntimeSupportSummary: true });
       },
       handleToolBatch: async calls => {
+        const byCall = new Map(calls.map(item => [item.call, item]));
         const checkpoints = new Map<string, RuntimeSnapshotPatch>();
         return executeToolBatch({
           calls: calls.map(item => item.call),
@@ -584,7 +586,7 @@ export class AgentRuntime {
             catch { return false; }
           },
           run: async (call, appendToolMessage, parallel) => {
-            const item = calls.find(item => item.call === call)!;
+            const item = byCall.get(call)!;
             return handleToolCall({
               ...item, permissionGuard: this.permissionGuard, auditLog: this.auditLog, onUpdate,
               allowApproval: !parallel,
@@ -636,13 +638,17 @@ export class AgentRuntime {
   }
 
   private repairToolHistory(runId: string, waitingCallId?: string) {
+    const candidates = toolRepairCandidates(this.history);
+    if (!candidates) return;
     const started = new Set<string>();
     const known = new Set<string>();
     const saved = new Map<string, ChatMessage>();
-    for (const step of getRunSteps(runId) || []) {
+    for (const step of getRunSteps(runId, { recoveryIds: [...candidates] }) || []) {
       if (step.metadata?.dispatchStarted === true && typeof step.metadata.callId === 'string') started.add(step.metadata.callId);
       const output = step.output as { toolCallIds?: unknown[] } | undefined;
-      for (const id of output?.toolCallIds || []) if (typeof id === 'string') known.add(id);
+      if (step.type === 'model_call' && Array.isArray(output?.toolCallIds)) {
+        for (const id of output.toolCallIds) if (typeof id === 'string') known.add(id);
+      }
       const input = step.input as { callId?: string; tool?: string } | undefined;
       if (step.type === 'tool_result' && input?.callId && (step.status === 'completed' || step.status === 'failed')) {
         saved.set(input.callId, {
@@ -796,7 +802,7 @@ export class AgentRuntime {
     options?: { consumeRuntimeSupportSummary?: boolean }
   ): RuntimeModelContext {
     const run = getRunById(runId);
-    const runSteps = getRunSteps(runId);
+    const runSteps = getRunSteps(runId, { recentLimit: ACTIVE_TASK_STEP_LIMIT });
     const pendingApproval = getPendingApproval(sessionId);
     const episodicSummaries = sessionId
       ? getRecentSessionContextSummaries(sessionId, 4, runId)

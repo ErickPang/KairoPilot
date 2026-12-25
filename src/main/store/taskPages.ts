@@ -5,7 +5,11 @@ import { getDb } from './chat';
 import { mapSessionRowToSummary, SESSION_TITLE_PREVIEW_SQL } from './chatStoreUtils';
 import { mapMessageRowToChatMessage, isVisibleSessionMessage } from './chatMessageUtils';
 
-const summarySelect = `SELECT sessions.*, CAST((SELECT value FROM app_state WHERE key='nav:pin:'||sessions.id) AS INTEGER) AS pinned_at, ${SESSION_TITLE_PREVIEW_SQL} AS first_user_content, (SELECT status FROM runs WHERE session_id = sessions.id ORDER BY updated_at DESC, created_at DESC, rowid DESC LIMIT 1) AS run_status FROM sessions`;
+// Without this hint SQLite can scan the entire rowid index for the latest status.
+// The timestamp index is mandatory in every supported schema.
+const latestStatus = `(SELECT status FROM runs INDEXED BY idx_runs_session_updated_at
+  WHERE session_id = sessions.id ORDER BY updated_at DESC, created_at DESC, rowid DESC LIMIT 1)`;
+const summarySelect = `SELECT sessions.*, CAST((SELECT value FROM app_state WHERE key='nav:pin:'||sessions.id) AS INTEGER) AS pinned_at, ${SESSION_TITLE_PREVIEW_SQL} AS first_user_content, ${latestStatus} AS run_status FROM sessions`;
 type SummaryRow = Parameters<typeof mapSessionRowToSummary>[0];
 
 export function getOwnedSessionSummary(agentId: string | undefined, sessionId: string): SessionSummary | null {
@@ -40,7 +44,7 @@ export function querySessionPage(agentId: string | undefined, query: SessionList
   }
   const condition = where.join(' AND ');
   const attentionItems = query.includeAttention ? (getDb().prepare(`${summarySelect} WHERE ${condition}
-    AND ((SELECT status FROM runs WHERE session_id=sessions.id ORDER BY updated_at DESC,created_at DESC,rowid DESC LIMIT 1) IN ('running','waiting_approval','paused') OR EXISTS(SELECT 1 FROM app_state WHERE key='nav:pin:'||sessions.id)${query.includeSessionId ? ' OR sessions.id=?' : ''})
+    AND (${latestStatus} IN ('running','waiting_approval','paused') OR EXISTS(SELECT 1 FROM app_state WHERE key='nav:pin:'||sessions.id)${query.includeSessionId ? ' OR sessions.id=?' : ''})
     ORDER BY ${query.includeSessionId ? '(sessions.id=?) DESC,' : ''} EXISTS(SELECT 1 FROM app_state WHERE key='nav:pin:'||sessions.id) DESC,updated_at DESC,id DESC LIMIT 201`).all(...values, ...(query.includeSessionId ? [query.includeSessionId, query.includeSessionId] : [])) as SummaryRow[]).map(mapSessionRowToSummary) : undefined;
   const total = (getDb().prepare(`SELECT COUNT(*) AS count FROM sessions WHERE ${condition}`).get(...values) as { count: number }).count;
   if (query.before) {
@@ -62,9 +66,28 @@ export function getSessionMessagePage(agentId: string | undefined, query: Messag
   const total = (getDb().prepare('SELECT COUNT(*) AS count FROM messages WHERE session_id = ?').get(session.id) as { count: number }).count;
   const values: unknown[] = [session.id];
   let before = '';
-  if (query.before) { before = ' AND (timestamp < ? OR (timestamp = ? AND rowid < ?))'; values.push(query.before.timestamp, query.before.timestamp, query.before.rowId); }
+  if (query.before) {
+    before = ' AND (timestamp, rowid) < (?, ?)';
+    values.push(query.before.timestamp, query.before.rowId);
+  }
   const limit = Math.min(100, Math.max(1, query.limit || 100));
-  const rows = getDb().prepare(`SELECT id, rowid AS rowId, role, content, timestamp, name, tool_call_id, tool_calls, attachments, context_refs, usage, model FROM messages WHERE session_id = ?${before} ORDER BY timestamp DESC, rowid DESC LIMIT ?`).all(...values, limit + 1) as Array<Parameters<typeof mapMessageRowToChatMessage>[0] & { id: string; rowId: number }>;
-  const visible = rows.slice(0, limit); const oldest = visible[visible.length - 1];
-  return { session, total, generation, messages: [...visible].reverse().filter(isVisibleSessionMessage).map(mapMessageRowToChatMessage), ...(rows.length > limit && oldest ? { nextCursor: { timestamp: oldest.timestamp, rowId: oldest.rowId, generation } } : {}) };
+  // Limit visible messages, not raw rows. Keep total and generation in storage units.
+  type Row = Parameters<typeof mapMessageRowToChatMessage>[0] & { id: string; rowId: number };
+  const rows = getDb().prepare(`SELECT id, rowid AS rowId, role, content, timestamp, name, tool_call_id,
+    tool_calls, attachments, context_refs, usage, model FROM messages
+    WHERE session_id = ? AND role IN ('user','assistant') AND content <> ''${before}
+    ORDER BY timestamp DESC, rowid DESC`).iterate(...values) as Iterable<Row>;
+  const visible: Row[] = [];
+  let hasMore = false;
+  for (const row of rows) {
+    if (!isVisibleSessionMessage(row)) continue;
+    if (visible.length === limit) {
+      hasMore = true;
+      break;
+    }
+    visible.push(row);
+  }
+  const oldest = visible[visible.length - 1];
+  return { session, total, generation, messages: visible.reverse().map(mapMessageRowToChatMessage),
+    ...(hasMore ? { nextCursor: { timestamp: oldest.timestamp, rowId: oldest.rowId, generation } } : {}) };
 }

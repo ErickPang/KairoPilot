@@ -8,6 +8,44 @@ interface PageQuery { sessionId: string | null; before?: number; aroundRunId?: s
 
 type DraftUpdate = Pick<Extract<RuntimeUpdateEvent, { type: 'assistant-delta' }>, 'runId' | 'stepId' | 'content'>;
 
+// Conversation snapshots contain plain records, arrays and primitives. If a future
+// payload falls outside that contract, prefer rendering it over reusing a stale value.
+function sameValue(left: unknown, right: unknown, depth = 0): boolean {
+  if (Object.is(left, right)) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object' || depth >= 12) return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
+      && left.every((value, i) => sameValue(value, right[i], depth + 1));
+  }
+  if (Object.getPrototypeOf(left) !== Object.prototype || Object.getPrototypeOf(right) !== Object.prototype) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every(key =>
+    Object.prototype.hasOwnProperty.call(right, key) && sameValue(Reflect.get(left, key), Reflect.get(right, key), depth + 1));
+}
+
+export function shareConversationPage(previous: ConversationPage, next: ConversationPage): ConversationPage {
+  let unchanged = previous.before === next.before && previous.rounds.length === next.rounds.length;
+  const rounds = next.rounds.map((round, index) => {
+    const old = previous.rounds[index];
+    if (old?.run.id !== round.run.id) {
+      unchanged = false;
+      return round;
+    }
+    const sameRun = old.run.updatedAt === round.run.updatedAt && sameValue(old.run, round.run);
+    let identical = old.items.length === round.items.length;
+    const items = round.items.map((item, i) => {
+      const prior = old.items[i];
+      if (prior && prior.status === item.status && prior.content === item.content && sameValue(prior, item)) return prior;
+      identical = false;
+      return item;
+    });
+    if (identical && sameRun) return old;
+    unchanged = false;
+    return identical ? { ...round, items: old.items } : { ...round, items };
+  });
+  return unchanged ? previous : { ...next, rounds };
+}
+
 // The store owns ordering and item creation. Overlay only a known, live attempt.
 export function withDraftContent(page: ConversationPage, update: DraftUpdate): ConversationPage {
   const round = page.rounds.find(entry => entry.run.id === update.runId);
@@ -26,7 +64,15 @@ export function useConversationFeed(sessionId: string | null, run: RunSummary | 
   const [target, setTarget] = useState<{ sessionId: string; runId: string }>();
   const key = JSON.stringify(query);
   // Tag results so a task/page change cannot briefly render the previous resource's data.
-  const resource = useAdaptiveResource(key, async () => ({ key, page: sessionId ? await window.kairo.invoke(KAIRO_INVOKE.chatConversation, query) as ConversationPage : { rounds: [] } }), value => value.page.rounds.some(round => isRunUnsettled(round.run)));
+  const committed = useRef<{ key: string; page: ConversationPage }>();
+  const resource = useAdaptiveResource(key, async () => {
+    const incoming = sessionId ? await window.kairo.invoke(KAIRO_INVOKE.chatConversation, query) as ConversationPage : { rounds: [] };
+    const previous = committed.current;
+    if (previous?.key !== key) return { key, page: incoming };
+    const page = shareConversationPage(previous.page, incoming);
+    return page === previous.page ? previous : { key, page };
+  }, value => value.page.rounds.some(round => isRunUnsettled(round.run)));
+  useEffect(() => { committed.current = resource.data; }, [resource.data]);
   const page = resource.data?.key === key ? resource.data.page : undefined;
   const [draft, setDraft] = useState<{ key: string; update: DraftUpdate }>();
   const data = useMemo(() => page && draft?.key === key ? withDraftContent(page, draft.update) : page, [page, key, draft]);
@@ -81,14 +127,17 @@ export function useConversationFeed(sessionId: string | null, run: RunSummary | 
     // The resource already loads on mount and page changes.
     if (previous.key === key && (previous.runId !== runId || previous.runStatus !== runStatus || previous.loading !== loading)) refresh();
   }, [key, runId, runStatus, loading, refresh]);
+  // Navigation only needs page membership. Encode IDs without delimiter collisions.
+  const visibleIds = useMemo(() => JSON.stringify(page?.rounds.map(round => round.run.id) ?? []), [page]);
   const jumpTo = useCallback((runId: string) => {
     if (!sessionId) return;
     setTarget({ sessionId, runId });
-    if (!data?.rounds.some(round => round.run.id === runId)) setSelection({ sessionId, aroundRunId: runId });
-  }, [sessionId, data]);
+    if (!(JSON.parse(visibleIds) as string[]).includes(runId)) setSelection({ sessionId, aroundRunId: runId });
+  }, [sessionId, visibleIds]);
   const finishNavigation = useCallback(() => setTarget(undefined), []);
   return {
-    data, error: resource.error, refresh, before: query.before,
+    // Only the committed page can change round IDs, navigation previews or status.
+    navigationPage: page, data, error: resource.error, refresh, before: query.before,
     isHistory: query.before !== undefined || query.aroundRunId !== undefined,
     navigationTarget: target?.sessionId === sessionId ? target : undefined,
     finishNavigation,

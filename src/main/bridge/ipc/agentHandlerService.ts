@@ -16,7 +16,7 @@ import { resolveTaskReferences } from '../../services/taskOrganizationService';
 import { clearAcceptedDraft, getStoredDraft } from '../../store/taskOrganization';
 import type { WebContents } from 'electron';
 import { ensureAgentRuntime, getAgentRuntime } from '../../assistant/agentRuntime';
-import { KAIRO_EVENT } from '../../../shared/ipc';
+import { deliverRuntimeUpdate } from './runtimeUpdateDelivery';
 import { WORKBENCH_OWNER } from '../../store/configWorkbench';
 import { executionAgentForTask } from '../../services/projectService';
 import { requireTask,settingsForTask } from '../../services/taskSettingsService';
@@ -83,9 +83,8 @@ export function createRuntimeUpdateForwarder(sender: WebContents, sessionId?: st
     if (owner?.id !== update.runId) {
       owner = getRunById(update.runId);
     }
-    recordConversationUpdate(update);
-    if (sender.isDestroyed()) return;
-    sender.send(KAIRO_EVENT.agentUpdate, {
+    if (recordConversationUpdate(update) === false) return;
+    deliverRuntimeUpdate(sender, {
       ...update,
       ...(owner ? { agentId: owner.agentId } : {}),
       sessionId: owner?.sessionId || sessionId || update.sessionId

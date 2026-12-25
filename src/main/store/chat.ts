@@ -190,7 +190,7 @@ export function listSessions(agentId?: string): SessionSummary[] {
   const db = getDb();
   let query = `SELECT id, title, agent_id, created_at, updated_at, project_id, execution_root, archived_at, activity_version, read_version,
     ${SESSION_TITLE_PREVIEW_SQL} AS first_user_content,
-    (SELECT status FROM runs WHERE session_id = sessions.id AND agent_id = sessions.agent_id
+    (SELECT status FROM runs INDEXED BY idx_runs_session_updated_at WHERE session_id = sessions.id AND agent_id = sessions.agent_id
       ORDER BY updated_at DESC, created_at DESC, rowid DESC LIMIT 1) AS run_status
     FROM sessions`;
   const params: unknown[] = [];
@@ -467,9 +467,9 @@ export function getLatestRun(sessionId: string): RunSummary | null {
       started_at,
       completed_at,
       execution_context
-    FROM runs
+    FROM runs INDEXED BY idx_runs_session_updated_at
     WHERE session_id = ?
-    ORDER BY updated_at DESC, created_at DESC
+    ORDER BY updated_at DESC, created_at DESC, rowid DESC
     LIMIT 1
   `).get(sessionId) as {
     id: string;
@@ -659,7 +659,17 @@ export function updateRunStep(
   return mapRunStepRow(written);
 }
 
-export function getRunSteps(runId: string): RunStep[] {
+export function getRunSteps(runId: string, selection?: { recentLimit: number } | { recoveryIds: string[] }): RunStep[] {
+  const params: (string | number)[] = [runId];
+  const recent = selection && 'recentLimit' in selection;
+  let filter = '';
+  if (recent) params.push(selection.recentLimit);
+  if (selection && 'recoveryIds' in selection) {
+    // Keep dispatch and model evidence. Skip unrelated tool payloads before deserialization.
+    filter = `AND (type <> 'tool_result' OR
+      (CASE WHEN json_valid(input) THEN json_extract(input,'$.callId') END) IN (SELECT value FROM json_each(?)))`;
+    params.push(JSON.stringify(selection.recoveryIds));
+  }
   const database = getDb();
   const rows = database.prepare(`
     SELECT
@@ -677,8 +687,9 @@ export function getRunSteps(runId: string): RunStep[] {
       updated_at
     FROM run_steps
     WHERE run_id = ?
-    ORDER BY step_index ASC
-  `).all(runId) as Array<{
+    ${filter}
+    ORDER BY ${recent ? 'step_index DESC, rowid DESC LIMIT ?' : 'step_index ASC, rowid ASC'}
+  `).all(...params) as Array<{
     id: string;
     run_id: string;
     step_index: number;
@@ -693,6 +704,7 @@ export function getRunSteps(runId: string): RunStep[] {
     updated_at: number;
   }>;
 
+  if (recent) rows.reverse();
   return rows.map(mapRunStepRow);
 }
 

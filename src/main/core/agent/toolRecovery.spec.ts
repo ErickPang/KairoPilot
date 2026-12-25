@@ -44,3 +44,31 @@ describe('interrupted tool history', () => {
     expect(history[1].content).toBe('Confirmed completed result');
   });
 });
+
+it('never copies ambiguous legacy evidence into a different exchange or releases the latest approval', () => {
+ const history: ChatMessage[] = [
+  {role:'assistant',content:'old',tool_calls:[call('shared')]},
+  {role:'assistant',content:'pending',tool_calls:[call('shared')]}
+ ];
+ const saved = new Map<string,ChatMessage>([['shared',{role:'tool',tool_call_id:'shared',content:'unattributed'}]]);
+ const repaired = recoverToolResults(history,new Set(),'shared',new Set(['shared']),saved);
+ expect(repaired).toHaveLength(1);
+ expect(JSON.parse(repaired[0].content)).toMatchObject({error:'TOOL_OUTCOME_UNKNOWN',sideEffectsMayExist:true});
+ expect(history.map(m=>m.role)).toEqual(['assistant','tool','assistant']);
+ expect(recoverToolResults(history,new Set(),'shared',new Set(['shared']),saved)).toEqual([]);
+});
+
+it('repairs several separated gaps without moving existing evidence between calls', () => {
+ const history: ChatMessage[] = [
+  {role:'assistant',content:'',tool_calls:[call('a'),call('b')]},
+  {role:'tool',content:'B',tool_call_id:'b'},
+  {role:'user',content:'next'},
+  {role:'assistant',content:'',tool_calls:[call('c'),call('d')]},
+  {role:'tool',content:'D',tool_call_id:'d'}
+ ];
+ recoverToolResults(history,new Set(['c']),undefined,new Set(['a','c']));
+ expect(history.filter(m=>m.role==='tool').map(m=>m.tool_call_id)).toEqual(['a','b','c','d']);
+ expect(history[1].content).toContain('TOOL_NOT_STARTED');
+ expect(history[5].content).toContain('TOOL_OUTCOME_UNKNOWN');
+ expect(recoverToolResults(history,new Set())).toEqual([]);
+});

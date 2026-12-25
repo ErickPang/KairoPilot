@@ -49,7 +49,7 @@ vi.mock('../../services/projectService', () => ({
 
 import { controlStoredRun, createRuntimeUpdateForwarder, mapRuntimeExecutionResult, mapRuntimeHandlerFailure, persistAgentSessionHistory, resolveRuntimeForApproval, runActiveAgentChat, runApprovalResponse, runStoredAgentAction } from './agentHandlerService';
 import { skillsManager } from '../../core/skills/manager';
-import { setConversationUser } from '../../store/conversation';
+import { recordConversationUpdate, setConversationUser } from '../../store/conversation';
 
 describe('agentHandlerService', () => {
   beforeEach(() => {
@@ -100,6 +100,32 @@ describe('agentHandlerService', () => {
     const sender = { isDestroyed: () => true, send: vi.fn() };
     expect(() => createRuntimeUpdateForwarder(sender as never)({ type: 'assistant-response', runId: 'run-closed', status: 'completed', content: 'done' })).not.toThrow();
     expect(sender.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps rejected stale updates out of the renderer without dropping the next event', () => {
+    const sender = { isDestroyed: () => false, send: vi.fn() };
+    const forward = createRuntimeUpdateForwarder(sender as never, 's');
+    vi.mocked(recordConversationUpdate).mockReturnValueOnce(false);
+    forward({type:'assistant-delta',runId:'r',stepId:'m',content:'old',delta:'old'});
+    forward({type:'assistant-response',runId:'r',content:'done',status:'completed'});
+    expect(sender.send).toHaveBeenCalledTimes(1);
+    expect(sender.send).toHaveBeenCalledWith('agent:update',expect.objectContaining({content:'done'}));
+  });
+
+  it('persists every chunk but flushes pending text before a separate failure forwarder', () => {
+    const sender = {isDestroyed:()=>false,send:vi.fn()};
+    const forward = createRuntimeUpdateForwarder(sender as never,'s');
+    const fail = createRuntimeUpdateForwarder(sender as never,'s');
+    chatStoreMocks.getRunById.mockReturnValue({id:'r',agentId:'a',sessionId:'s'});
+    vi.mocked(recordConversationUpdate).mockClear();
+    for (const content of ['a','ab','abc']) {
+      forward({type:'assistant-delta',runId:'r',stepId:'m',content,delta:content.slice(-1)});
+    }
+    expect(recordConversationUpdate).toHaveBeenCalledTimes(3);
+    expect(sender.send).toHaveBeenCalledTimes(1);
+    fail({type:'run-failed',runId:'r',status:'failed',error:'interrupted'});
+    expect(recordConversationUpdate).toHaveBeenCalledTimes(4);
+    expect(sender.send.mock.calls.map(([,event])=>event.delta ?? event.type)).toEqual(['a','bc','run-failed']);
   });
 
   it('all streamed events carry the stored owner, ignoring conflicting payload identity', () => {
