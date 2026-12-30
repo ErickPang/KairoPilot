@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {BrowserWindow} from 'electron';
 import {KAIRO_INVOKE as C} from '../src/shared/ipc';
-import {getDb,getSessionById,getLatestRun} from '../src/main/store/chat';
+import {getDb,getSessionById,getLatestRun,getRunById} from '../src/main/store/chat';
 import type {TaskPlan,TaskTemplate,SessionSummary} from '../src/shared/contracts';
 type Invoke=(channel:string,...args:unknown[])=>Promise<unknown>;
 export async function verifyTaskWorkflow(window:BrowserWindow,invokeRaw:Invoke,output:string,phase:string,assert:(condition:unknown,label:string)=>void){
@@ -72,9 +72,15 @@ export async function verifyTaskWorkflow(window:BrowserWindow,invokeRaw:Invoke,o
  const slowRun=getLatestRun(a.id)!;
  assert((await invoke<{success:boolean}>(C.agentPauseRun,{runId:slowRun.id})).success,'live planning can be paused without resolving an execution runtime');
  const paused=await slow;
- assert(paused.status==='paused','planning pause discards incomplete model output');
- assert(!(await invoke<{success:boolean}>(C.agentResumeRun,{runId:slowRun.id})).success,'a paused planning checkpoint cannot bypass confirmation through resume');
- assert((await invoke<{success:boolean}>(C.agentCancelRun,{runId:slowRun.id})).success,'interrupted planning can always be cancelled before regeneration');
+ assert(paused.status==='paused','planning pause stops inference without executing the plan');
+ const continued=await invoke<{success:boolean}>(C.agentResumeRun,{runId:slowRun.id});
+ const continuedPlan=await planFor(a.id);
+ assert(continued.success&&getRunById(slowRun.id)?.executionContext?.phase==='planning'&&continuedPlan.status==='pending'&&!continuedPlan.executionRunId,'resumed planning remains read-only and still requires plan confirmation');
+ const cancellable=request(a.id,'W4_SLOW_PLANNER');
+ for(let i=0;i<100&&(getLatestRun(a.id)?.id===slowRun.id||getLatestRun(a.id)?.status!=='running');i++)await new Promise(resolve=>setTimeout(resolve,20));
+ const cancellableRun=getLatestRun(a.id)!;
+ assert((await invoke<{success:boolean}>(C.agentPauseRun,{runId:cancellableRun.id})).success&&(await cancellable).status==='paused','a second planning run can be paused independently');
+ assert((await invoke<{success:boolean}>(C.agentCancelRun,{runId:cancellableRun.id})).success,'interrupted planning can always be cancelled before regeneration');
  const uiTask=await invoke<SessionSummary>(C.chatCreateSession);
  await invoke(C.chatSetActiveSession,uiTask.id);await window.loadFile(path.join(output,'index.html'));
  assert(await wait(`document.querySelector('[data-task-action="options"]:not(:disabled)')`),'compact task options entry mounts');

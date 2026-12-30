@@ -49,14 +49,15 @@ export async function recordTaskEvidence(params: {
   if (!params.file && !isVerification) return;
   const run = getRunById(params.runId);
   if (!run?.executionContext || !params.toolCallId) return;
-  if (params.file && result.ok && !params.interrupted) {
+  // A successful returned result is evidence even if the run was cancelled immediately afterward.
+  if (params.file && result.ok) {
     const after = await captureFileSnapshot(params.file.target, params.guard);
     const before = params.file.before;
     const diffAvailable = typeof before.text === 'string' && typeof after.text === 'string';
     insertArtifact({
       runId: run.id, sessionId: run.sessionId, toolCallId: params.toolCallId, path: params.file.target,
       operation: params.tool.name === 'delete_file' ? 'deleted' : before.exists === false ? 'created' : before.exists ? 'modified' : 'written',
-      beforeHash: before.hash, afterHash: after.hash, diffAvailable
+      source: 'file_tool', beforeHash: before.hash, afterHash: after.hash, diffAvailable
     }, diffAvailable ? before.text : undefined, diffAvailable ? after.text : undefined);
   }
   if (isVerification) {
@@ -66,7 +67,7 @@ export async function recordTaskEvidence(params: {
       runId: run.id, sessionId: run.sessionId, toolCallId: params.toolCallId,
       command: redactSensitiveText(JSON.stringify({ command: params.args.command, args: params.args.args || [] })),
       cwd: run.executionContext.executionRoot,
-      status: params.interrupted || exitCode === undefined ? 'interrupted' : result.ok && exitCode === 0 ? 'passed' : 'failed',
+      status: exitCode === undefined ? 'interrupted' : result.ok && exitCode === 0 ? 'passed' : 'failed',
       exitCode, stdout: redactSensitiveText(String(details?.stdout || '').slice(0, 8000)),
       stderr: redactSensitiveText(String(details?.stderr || (!result.ok ? result.error : '')).slice(0, 8000))
     });

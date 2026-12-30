@@ -119,9 +119,5 @@ export async function seedBuiltinSkills(appPaths: AppPaths) {
     }
   }
 
-  if (installedCount > 0) {
-    console.log(`[Skills] Seeded ${installedCount} builtin skills into ${appPaths.publicSkillsPath}`);
-  }
-
   return installedCount;
 }

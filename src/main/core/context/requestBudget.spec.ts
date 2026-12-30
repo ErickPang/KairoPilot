@@ -24,3 +24,40 @@ describe('whole request budgeting',()=>{
  });
 
 });
+
+it('charges a last user exactly once, includes an exact fit and rejects one byte less', () => {
+ const history: ChatMessage[] = [{role:'user',content:'你好🙂'}];
+ const limit = estimateMessagesTokens([{role:'system',content:base.systemPrompt},...history]);
+ expect(assembleRuntimeContext({...base,history,maxContextChars:limit}).messages.slice(1)).toEqual(history);
+ expect(()=>assembleRuntimeContext({...base,history,maxContextChars:limit-1})).toThrow(ContextBudgetExceeded);
+});
+
+it('skips a costly middle group, preserves chronology and re-evaluates mutable inputs', () => {
+ const history: ChatMessage[] = [
+  {role:'user',content:'small'},
+  {role:'assistant',content:'x'.repeat(9000)},
+  {role:'user',content:'now'},
+  {role:'assistant',content:'',tool_calls:[{id:'c',function:{name:'probe',arguments:'{}'}}]},
+  {role:'tool',tool_call_id:'c',content:'result'}
+ ];
+ const input = {...base,history,maxContextChars:1800};
+ const selected = assembleRuntimeContext(input);
+ expect(selected.messages.filter(m=>m.role!=='system')).toEqual([history[0],...history.slice(2)]);
+ expect(selected.metadata.omittedMessageCount).toBe(1);
+ history[2].content='x'.repeat(5000);
+ expect(()=>assembleRuntimeContext(input)).toThrow(ContextBudgetExceeded);
+});
+
+it('accounts for each history position even with repeated object references, IDs and compacted copies', () => {
+ const call: ChatMessage = {role:'assistant',content:'',tool_calls:[{id:'c',function:{name:'probe',arguments:'{}'}}]};
+ const history: ChatMessage[] = [{role:'user',content:'now'},call,{role:'tool',tool_call_id:'c',content:'old'.repeat(2000)},
+  call,{role:'tool',tool_call_id:'c',content:'new'}];
+ const result = assembleRuntimeContext({...base,history,maxContextChars:1200});
+ expect(result.metadata).toMatchObject({recentMessageCount:3,omittedMessageCount:2});
+ expect(result.messages.filter(m=>m.role==='tool').map(m=>m.content)).toEqual(['new']);
+ history[4].content = '文'.repeat(9000);
+ for (const maxContextChars of [15500,18000,30000]) {
+  const {metadata} = assembleRuntimeContext({...base,history,maxContextChars});
+  expect(metadata.recentMessageCount+metadata.omittedMessageCount).toBe(history.length);
+ }
+});

@@ -1,6 +1,6 @@
 import { OpenAI } from 'openai';
 import {toolSchemas} from '../../context/requestBudget';
-import fs from 'node:fs/promises';
+import { ImageInputCache } from './imageInputCache';
 import type { ChatMessage, LLMConfig, LLMProvider, LLMProviderCapabilities, LLMRequest, LLMResponse, LLMStreamEvent, ToolDefinition } from '../types';
 import { shouldAllowBrowserLikeLlmRuntime } from '../provider';
 import {
@@ -18,6 +18,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
   readonly config: LLMConfig;
   readonly adapter = OPENAI_COMPATIBLE_DESCRIPTOR;
 
+  private readonly images = new ImageInputCache();
   private readonly client: OpenAI;
   private readonly model: string;
 
@@ -35,7 +36,8 @@ export class OpenAICompatibleProvider implements LLMProvider {
     };
     this.model = config.model;
     this.client = new OpenAI({
-      maxRetries: config.maxRetries,
+      // Agent retryPolicy owns retries; hidden SDK retries cannot be audited individually.
+      maxRetries: 0,
       apiKey: resolvedApiKey,
       baseURL: normalizedBaseUrl,
       dangerouslyAllowBrowser: shouldAllowBrowserLikeLlmRuntime()
@@ -43,11 +45,12 @@ export class OpenAICompatibleProvider implements LLMProvider {
   }
 
   getCapabilities(): LLMProviderCapabilities {
-    return {...createOpenAICompatibleCapabilities(),contextWindowTokens:this.config.contextWindowTokens};
+    return {...createOpenAICompatibleCapabilities(),contextWindowTokens:this.config.contextWindowTokens, multimodalInput:this.config.capabilities?.images === 'supported',toolCalling:this.config.capabilities?.tools !== 'unsupported'};
   }
 
   async complete(request: LLMRequest): Promise<LLMResponse> {
     try {
+      if (request.tools?.length && this.config.capabilities?.tools === 'unsupported') throw new Error('MODEL_TOOLS_UNSUPPORTED: 当前模型声明不支持工具，请选择支持工具的模型或切换为仅聊天。');
       const messages = await this.formatMessages(request.messages);
       const response = await this.client.chat.completions.create({
         model: this.model,
@@ -100,6 +103,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
 
   async stream(request: LLMRequest, onEvent: (event: LLMStreamEvent) => void): Promise<void> {
     try {
+      if (request.tools?.length && this.config.capabilities?.tools === 'unsupported') throw new Error('MODEL_TOOLS_UNSUPPORTED: 当前模型声明不支持工具，请选择支持工具的模型或切换为仅聊天。');
       const messages = await this.formatMessages(request.messages);
       const basePayload = {
         model: this.model,
@@ -115,7 +119,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
         signal: request.signal
       };
       let response: AsyncIterable<{
-        choices: Array<{ delta?: { content?: unknown; tool_calls?: unknown } }>;
+        choices: Array<{ delta?: { content?: unknown; tool_calls?: unknown }; finish_reason?: string | null }>;
         usage?: {
           prompt_tokens: number;
           completion_tokens: number;
@@ -137,7 +141,9 @@ export class OpenAICompatibleProvider implements LLMProvider {
         response = await this.client.chat.completions.create(basePayload, requestOptions) as typeof response;
       }
 
+      let finishReason: string | undefined;
       for await (const chunk of response) {
+        if (chunk.choices[0]?.finish_reason) finishReason = chunk.choices[0].finish_reason;
         const delta = chunk.choices[0]?.delta;
         const content = delta?.content;
         if (typeof content === 'string' && content.length > 0) {
@@ -174,6 +180,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
 
       onEvent({
         type: 'completed',
+        finishReason,
         provider: this.config.provider,
         model: this.model
       });
@@ -232,22 +239,17 @@ export class OpenAICompatibleProvider implements LLMProvider {
       }
 
       if (message.role === 'user' && Array.isArray(message.attachments) && message.attachments.some((attachment) => attachment.kind === 'image')) {
+        if (this.config.capabilities?.images !== 'supported') throw new Error('MODEL_IMAGES_UNVERIFIED: 当前模型的图片能力未声明支持，请在模型设置确认能力后再发送图片，或使用文档技能提取文字。');
         const content: Array<Record<string, unknown>> = [];
         if (message.content) {
           content.push({ type: 'text', text: message.content });
         }
         for (const attachment of message.attachments.filter((item) => item.kind === 'image')) {
-          try {
-            const data = (await fs.readFile(attachment.storedPath)).toString('base64');
-            content.push({
-              type: 'image_url',
-              image_url: {
-                url: `data:${attachment.mimeType || 'image/png'};base64,${data}`
-              }
-            });
-          } catch {
-            continue;
-          }
+          const data = await this.images.encode(attachment);
+          content.push({
+            type: 'image_url',
+            image_url: { url: `data:${attachment.mimeType || 'image/png'};base64,${data}` }
+          });
         }
         formattedMessages.push({
           role: 'user',

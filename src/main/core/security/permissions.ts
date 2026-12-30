@@ -1,8 +1,10 @@
+import { APPROVAL_MODES } from '../../../shared/contracts';
+import type { ApprovalDecisionScope } from '../../../shared/contracts';
 import { z } from 'zod';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
-import { approvalFingerprint, sessionApprovalOperation } from './sessionApproval';
+import { approvalFingerprint, isReadOperation, sessionApprovalOperation, sessionWebReadOperation } from './sessionApproval';
 import type { SessionApprovalPolicy } from './sessionApproval';
 import {
   ApprovalMode,
@@ -23,6 +25,8 @@ const TRUSTED_SHELL_TIMEOUT_MS = 120_000;
 const TRUSTED_SHELL_MAX_BUFFER_BYTES = 1024 * 1024;
 
 export interface ShellExecutionPolicy {
+  backgroundTimeoutMs?: number;
+  processIsolation?: 'off' | 'workspace_write';
   enabled: boolean;
   requiresApproval: boolean;
   timeoutMs: number;
@@ -31,7 +35,7 @@ export interface ShellExecutionPolicy {
 }
 
 const PolicySchema = z.object({
-  approvalMode: z.enum(['never', 'on_write', 'on_external', 'always']).optional(),
+  approvalMode: z.enum(APPROVAL_MODES).optional(),
   environmentScope: z.enum(['workspace', 'allowed_paths', 'isolated_env']).optional(),
   dataClass: z.enum(['public', 'project', 'sensitive']).optional(),
   redactSensitiveOutput: z.boolean().optional()
@@ -55,6 +59,8 @@ type PermissionConfigInput = {
     timeoutMs?: number;
     maxBufferBytes?: number;
     allowInteractive?: boolean;
+    backgroundTimeoutMs?: number;
+    processIsolation?: 'off' | 'workspace_write';
   };
 };
 
@@ -76,11 +82,41 @@ export const PermissionSchema = z.object({
     allowedCommands: z.array(z.string()).default([]), // e.g., ['git', 'npm']
     timeoutMs: z.number().int().positive().optional(),
     maxBufferBytes: z.number().int().positive().optional(),
-    allowInteractive: z.boolean().optional()
+    allowInteractive: z.boolean().optional(),
+    backgroundTimeoutMs: z.number().int().positive().max(3600000).optional(),
+    processIsolation: z.enum(['off', 'workspace_write']).optional()
   }),
 });
 
 export type PermissionConfig = z.infer<typeof PermissionSchema>;
+
+export function resolvePathForContainment(targetPath: string): string {
+  const absolutePath = path.resolve(targetPath);
+  const missingSegments: string[] = [];
+  let currentPath = absolutePath;
+
+  while (!fs.existsSync(currentPath)) {
+    const parentPath = path.dirname(currentPath);
+    if (parentPath === currentPath) {
+      break;
+    }
+    missingSegments.unshift(path.basename(currentPath));
+    currentPath = parentPath;
+  }
+
+  try {
+    if (fs.existsSync(currentPath)) {
+      const resolvedExistingPath = fs.realpathSync(currentPath);
+      return missingSegments.length > 0
+        ? path.join(resolvedExistingPath, ...missingSegments)
+        : resolvedExistingPath;
+    }
+  } catch {
+    // Ignore and fall back to resolved absolute path below.
+  }
+
+  return absolutePath;
+}
 
 export class PermissionGuard {
   private config: PermissionConfig;
@@ -99,19 +135,26 @@ export class PermissionGuard {
         if (mode === 'write' && !this.checkFileSystem(target, 'read')) return undefined;
         const root = [...this.config.fileSystem.allowedPaths]
           .sort((a, b) => b.length - a.length).find(base => this.isPathSafe(base, target));
-        return root && this.resolvePathForContainment(root);
+        return root && resolvePathForContainment(root);
       }
     });
   }
 
-  getSessionApprovalScope(tool: string, args: Record<string, unknown>) {
-    return this.getSessionApprovalOperation(tool, args)?.scope;
+  private getReusableApprovalOperation(tool: string, args: Record<string, unknown>, decisionScope: ApprovalDecisionScope) {
+    const original = this.getSessionApprovalOperation(tool, args);
+    if (!original || decisionScope === 'once') return undefined;
+    if (original.scope.kind === 'origin') return sessionWebReadOperation(tool, args, decisionScope);
+    return decisionScope === 'session' ? original : undefined;
   }
 
-  rememberSessionApproval(tool: string, args: Record<string, unknown>, approvalId: string) {
-    const operation = this.getSessionApprovalOperation(tool, args);
-    if (!operation || !this.sessionApprovalPolicy) throw new Error('This operation does not support conversation permission.');
-    this.sessionApprovalPolicy.remember(operation.key, approvalId);
+  getSessionApprovalScope(tool: string, args: Record<string, unknown>, decisionScope: ApprovalDecisionScope = 'session') {
+    return this.getReusableApprovalOperation(tool, args, decisionScope)?.scope;
+  }
+
+  rememberSessionApproval(tool: string, args: Record<string, unknown>, approvalId: string, decisionScope: ApprovalDecisionScope = 'session') {
+    const operation = this.getReusableApprovalOperation(tool, args, decisionScope);
+    if (!operation || !this.sessionApprovalPolicy) throw new Error('This operation does not support the requested conversation permission.');
+    this.sessionApprovalPolicy.remember(operation.key, approvalId, decisionScope);
   }
 
   getDefaultWorkspacePath(): string | undefined {
@@ -179,9 +222,11 @@ export class PermissionGuard {
 
   getShellExecutionPolicy(): ShellExecutionPolicy {
     const approvalMode = this.getApprovalMode();
+    const processLimits = { backgroundTimeoutMs: this.config.shell.backgroundTimeoutMs ?? 600000, processIsolation: this.config.shell.processIsolation ?? 'off' as const };
     if (!this.config.shell.enabled) {
       return {
         enabled: false,
+        ...processLimits,
         requiresApproval: false,
         timeoutMs: this.config.shell.timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS,
         maxBufferBytes: this.config.shell.maxBufferBytes ?? DEFAULT_SHELL_MAX_BUFFER_BYTES,
@@ -192,7 +237,8 @@ export class PermissionGuard {
     if (this.config.executionProfile === 'trusted_automation') {
       return {
         enabled: true,
-        requiresApproval: approvalMode === 'always' || approvalMode === 'on_external',
+        ...processLimits,
+        requiresApproval: approvalMode !== 'never' && approvalMode !== 'on_write',
         timeoutMs: this.config.shell.timeoutMs ?? TRUSTED_SHELL_TIMEOUT_MS,
         maxBufferBytes: this.config.shell.maxBufferBytes ?? TRUSTED_SHELL_MAX_BUFFER_BYTES,
         allowInteractive: this.config.shell.allowInteractive ?? false
@@ -203,6 +249,8 @@ export class PermissionGuard {
       enabled: this.config.executionProfile === 'approved_execution',
       requiresApproval: approvalMode !== 'never',
       timeoutMs: this.config.shell.timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS,
+      backgroundTimeoutMs: this.config.shell.backgroundTimeoutMs ?? 600000,
+      processIsolation: this.config.shell.processIsolation ?? 'off',
       maxBufferBytes: this.config.shell.maxBufferBytes ?? DEFAULT_SHELL_MAX_BUFFER_BYTES,
       allowInteractive: this.config.shell.allowInteractive ?? false
     };
@@ -213,6 +261,7 @@ export class PermissionGuard {
   }
 
   getToolRiskLevel(toolName: string, args: Record<string, unknown> = {}): RiskLevel {
+    if (toolName.startsWith('plugin_')) return 'high';
     if (toolName === 'delete_file') {
       return 'critical';
     }
@@ -253,9 +302,17 @@ export class PermissionGuard {
     if (approvalMode === 'never') {
       return false;
     }
+    // Third-party annotations cannot downgrade external actions or grant session-wide permission.
+    if (toolName.startsWith('plugin_')) return true;
 
     const operation = this.getSessionApprovalOperation(toolName, args);
     if (operation && this.sessionApprovalPolicy?.allows(operation.key)) return false;
+    if (operation?.scope.kind === 'origin') {
+      const site = this.getReusableApprovalOperation(toolName, args, 'session');
+      const network = this.getReusableApprovalOperation(toolName, args, 'session_network_read');
+      if ((site && this.sessionApprovalPolicy?.allows(site.key)) || (network && this.sessionApprovalPolicy?.allows(network.key))) return false;
+    }
+
 
     if (approvalMode === 'always') {
       return true;
@@ -267,6 +324,10 @@ export class PermissionGuard {
       || toolName === 'http_request'
       || toolName === 'execute_command'
       || toolName === 'run_skill_script';
+
+    if (approvalMode === 'on_change') {
+      return !isReadOperation(toolName, args);
+    }
 
     if (approvalMode === 'on_write') {
       return isWriteTool || this.getToolRiskLevel(toolName, args) === 'critical';
@@ -284,39 +345,11 @@ export class PermissionGuard {
    * This prevents directory traversal attacks (e.g. ../../etc/passwd)
    */
   private isPathSafe(basePath: string, targetPath: string): boolean {
-    const resolvedBase = this.resolvePathForContainment(basePath);
-    const resolvedTarget = this.resolvePathForContainment(targetPath);
+    const resolvedBase = resolvePathForContainment(basePath);
+    const resolvedTarget = resolvePathForContainment(targetPath);
     // It must start with the base path + separator (to avoid matching /project-evil with /project),
     // or it must be exactly the base path.
     return resolvedTarget.startsWith(resolvedBase + path.sep) || resolvedTarget === resolvedBase;
-  }
-
-  private resolvePathForContainment(targetPath: string): string {
-    const absolutePath = path.resolve(targetPath);
-    const missingSegments: string[] = [];
-    let currentPath = absolutePath;
-
-    while (!fs.existsSync(currentPath)) {
-      const parentPath = path.dirname(currentPath);
-      if (parentPath === currentPath) {
-        break;
-      }
-      missingSegments.unshift(path.basename(currentPath));
-      currentPath = parentPath;
-    }
-
-    try {
-      if (fs.existsSync(currentPath)) {
-        const resolvedExistingPath = fs.realpathSync(currentPath);
-        return missingSegments.length > 0
-          ? path.join(resolvedExistingPath, ...missingSegments)
-          : resolvedExistingPath;
-      }
-    } catch {
-      // Ignore and fall back to resolved absolute path below.
-    }
-
-    return absolutePath;
   }
 
   /**
@@ -330,7 +363,7 @@ export class PermissionGuard {
     if (isRead && !this.config.fileSystem.read) return false;
     if (isWrite && !this.config.fileSystem.write) return false;
 
-    const absoluteTarget = this.resolvePathForContainment(targetPath);
+    const absoluteTarget = resolvePathForContainment(targetPath);
 
     const targetBaseName = path.basename(absoluteTarget);
     if (PROTECTED_PROMPT_FILES.has(targetBaseName)) {

@@ -93,7 +93,6 @@
 :root[data-theme] .app-container.workbench-app.is-navigation-collapsed .workbench-sidebar-toolbar { width: 48px; padding: 8px; }
 :root[data-theme] .app-container.workbench-app[data-platform=mac].is-navigation-collapsed .workbench-sidebar-toolbar { width: 140px; padding-right: 12px; }
 :root[data-theme] .workbench-app .project-node .project-session-list { padding-left: 0; }
-:root[data-theme] .workbench-app .sidebar-shell .project-node:not(.standalone-sessions) .session-item { padding-left: 29px; }
 .sidebar-identity-footer { display: flex; align-items: center; gap: 9px; padding: 14px 8px 6px; border-top: 1px solid var(--border-soft); color: var(--muted-fg); font-size: 12px; flex-shrink: 0; }
 .sidebar-identity-footer > svg { flex-shrink: 0; }
 .sidebar-identity-footer > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

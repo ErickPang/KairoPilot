@@ -3,8 +3,9 @@ import {
   updateRunStep,
   updateToolCallRecord
 } from '../../store/chat';
+import { isReadOperation } from '../security/sessionApproval';
 import type { ToolDefinition } from '../llm/types';
-import { PermissionGuard, redactSensitiveValue } from '../security/permissions';
+import { PermissionGuard, redactSensitiveValue, resolvePathForContainment } from '../security/permissions';
 import { toolError, unwrapToolExecutionResult } from '../tools/result';
 import { normalizeExecuteCommandInput } from '../tools/shell';
 import { getConfiguredWebSearchProviders } from '../tools/web';
@@ -80,26 +81,45 @@ export function createPermissionGuardedTool(
     return tool;
   }
 
+  const definition = { ...tool };
   return {
-    ...tool,
+    ...definition,
     async execute(args: Record<string, unknown>, signal?: AbortSignal) {
-      const decision = checkPermission(permissionGuard, tool.name, args);
+      const decision = checkPermission(permissionGuard, definition.name, args);
       if (decision.kind === 'deny') {
         return toolError(decision.error);
       }
       if (decision.kind === 'approval') {
-        return toolError(`Permission Denied: Tool '${tool.name}' requires approval through the runtime approval flow.`);
+        return toolError(`Permission Denied: Tool '${definition.name}' requires approval through the runtime approval flow.`);
       }
-      return withWebRequestPolicy(url => permissionGuard.checkNetwork(url), signal, () => tool.execute(decision.args, signal));
+      return withWebRequestPolicy(url => permissionGuard.checkNetwork(url), signal, () => definition.execute(decision.args, signal));
     },
     async executeApproved(args: Record<string, unknown>, signal?: AbortSignal) {
-      const decision = checkPermission(permissionGuard, tool.name, args);
+      const decision = checkPermission(permissionGuard, definition.name, args);
       if (decision.kind === 'deny') {
         return toolError(decision.error);
       }
-      return withWebRequestPolicy(url => permissionGuard.checkNetwork(url), signal, () => tool.execute(decision.args, signal));
+      return withWebRequestPolicy(url => permissionGuard.checkNetwork(url), signal, () => definition.execute(decision.args, signal));
     }
   };
+}
+
+// Hold through evidence capture so a concurrent write cannot be attributed to the wrong run.
+const activeFileWrites = new Set<string>();
+
+function reserveFileWrite(tool: ToolDefinition, args: Record<string, unknown>) {
+  if (tool.metadata?.source !== 'builtin' || !['write_file', 'edit_file', 'delete_file'].includes(tool.name)) return;
+  const target = tool.name === 'edit_file' ? args.file_path : args.path;
+  if (typeof target !== 'string' || !path.isAbsolute(target)) return;
+  const resolved = resolvePathForContainment(target);
+  const key = process.platform === 'linux' ? resolved : resolved.toLowerCase();
+  for (const active of activeFileWrites) {
+    if (active === key || active.startsWith(key + path.sep) || key.startsWith(active + path.sep)) {
+      throw new Error('Another file operation is modifying this path. Read the current content before retrying.');
+    }
+  }
+  activeFileWrites.add(key);
+  return key;
 }
 
 export async function executeApprovedTool(params: ExecuteApprovedToolParams) {
@@ -135,8 +155,16 @@ export async function executeApprovedTool(params: ExecuteApprovedToolParams) {
   });
 
   let interruptPoller: ReturnType<typeof setInterval> | undefined;
+  let reservedPath: string | undefined;
+  let dispatchStarted = false;
   try {
+    reservedPath = reserveFileWrite(tool, args);
     const file = await prepareTaskEvidence(tool, args, permissionGuard);
+    const beforeDispatch = shouldInterrupt?.();
+    if (beforeDispatch) {
+      await recordToolFailure({ ...params, errorMessage: 'TOOL_NOT_STARTED: interrupted before dispatch.' });
+      return;
+    }
     const toolAbortController = new AbortController();
     interruptPoller = shouldInterrupt ? setInterval(() => {
       const sig = shouldInterrupt();
@@ -146,6 +174,8 @@ export async function executeApprovedTool(params: ExecuteApprovedToolParams) {
       }
     }, 300) : undefined;
 
+    updateRunStep(toolStepId || '', { metadata: { callId, dispatchStarted: true } });
+    dispatchStarted = true;
     const rawOutput = isPermissionGuardedTool(tool)
       ? await tool.executeApproved(args, toolAbortController.signal)
       : await tool.execute(args, toolAbortController.signal);
@@ -153,28 +183,6 @@ export async function executeApprovedTool(params: ExecuteApprovedToolParams) {
     if (interruptPoller) clearInterval(interruptPoller);
     const postToolInterrupt = shouldInterrupt?.();
     await recordTaskEvidence({ runId, toolCallId: toolRecordId, tool, args, output: rawOutput, guard: permissionGuard, file, interrupted: Boolean(postToolInterrupt) });
-    if (postToolInterrupt) {
-      const cancelled = postToolInterrupt.kind === 'cancel';
-      const reason = postToolInterrupt.reason || (cancelled ? 'Run cancelled by user.' : 'Run paused by user.');
-      updateRunStep(toolStepId || '', {
-        status: cancelled ? 'cancelled' : 'completed',
-        output: {
-          tool: toolName,
-          callId,
-          interrupted: true,
-          reason,
-          discardedToolOutput: true
-        }
-      });
-      if (toolRecordId) {
-        updateToolCallRecord(toolRecordId, {
-          status: cancelled ? 'cancelled' : 'running'
-        });
-      }
-      appendToolMessage(toolName, callId, JSON.stringify({ interrupted: true, reason, sideEffectsMayExist: true }));
-      return;
-    }
-
     const executionResult = unwrapToolExecutionResult(rawOutput);
     if (!executionResult.ok) {
       await recordToolFailure({
@@ -203,7 +211,7 @@ export async function executeApprovedTool(params: ExecuteApprovedToolParams) {
       status: 'completed',
       output: {
         tool: toolName,
-        result: output,
+        result: redactedOutput,
         callId
       }
     });
@@ -213,11 +221,11 @@ export async function executeApprovedTool(params: ExecuteApprovedToolParams) {
         tool: toolName,
         callId
       },
-      output
+      output: redactedOutput
     });
     if (toolRecordId) {
       updateToolCallRecord(toolRecordId, {
-        result: output,
+        result: redactedOutput,
         status: 'success'
       });
     }
@@ -242,7 +250,10 @@ export async function executeApprovedTool(params: ExecuteApprovedToolParams) {
     });
     appendToolMessage(toolName, callId, JSON.stringify(output));
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    const detail = error instanceof Error ? error.message : 'Unknown error';
+    const errorMessage = dispatchStarted
+      ? `TOOL_OUTCOME_UNKNOWN: ${detail}. Verify external state before repeating possible side effects; retry only read-only or idempotent operations.`
+      : detail;
     await recordToolFailure({
       runId,
       sessionId,
@@ -260,6 +271,7 @@ export async function executeApprovedTool(params: ExecuteApprovedToolParams) {
       appendToolMessage
     });
   } finally {
+    if (reservedPath) activeFileWrites.delete(reservedPath);
     if (interruptPoller) clearInterval(interruptPoller);
   }
 }
@@ -292,7 +304,7 @@ export async function recordToolFailure(params: ToolFailureParams) {
   if (toolStepId) {
     updateRunStep(toolStepId, {
       status: 'failed',
-      error: errorMessage,
+      error: redactedErrorMessage,
       output: {
         tool: toolName,
         callId
@@ -306,7 +318,7 @@ export async function recordToolFailure(params: ToolFailureParams) {
         args: redactedArgs,
         callId
       },
-      error: errorMessage
+      error: redactedErrorMessage
     });
   }
 
@@ -316,12 +328,12 @@ export async function recordToolFailure(params: ToolFailureParams) {
       tool: toolName,
       callId
     },
-    error: errorMessage
+    error: redactedErrorMessage
   });
 
   if (toolRecordId) {
     updateToolCallRecord(toolRecordId, {
-      error: errorMessage,
+      error: redactedErrorMessage,
       status: 'failed'
     });
   }
@@ -346,7 +358,7 @@ export async function recordToolFailure(params: ToolFailureParams) {
     stepId: toolStepId,
     status: 'failed'
   });
-  appendToolMessage(toolName, callId, `Error executing tool: ${errorMessage}`);
+  appendToolMessage(toolName, callId, `Error executing tool: ${redactedErrorMessage}`);
 }
 
 export function checkPermission(
@@ -356,8 +368,8 @@ export function checkPermission(
 ): PermissionDecision {
   const args = { ...rawArgs };
   const executionProfile = permissionGuard.getExecutionProfile();
+  if (toolName.startsWith('plugin_') && (executionProfile === 'chat_only' || executionProfile === 'read_only_workspace')) return { kind: 'deny', args, error: 'External MCP tools are unavailable in chat-only and read-only tasks.' };
   const isWriteTool = toolName === 'write_file' || toolName === 'delete_file' || toolName === 'edit_file';
-  const isCommandTool = toolName === 'execute_command' || toolName === 'run_skill_script';
   if ((toolName === 'grep' || toolName === 'glob') && !args.path) args.path = permissionGuard.getDefaultWorkspacePath();
 
   if (executionProfile === 'chat_only' && toolName !== 'read_attachment') {
@@ -368,7 +380,7 @@ export function checkPermission(
     };
   }
 
-  if (executionProfile === 'read_only_workspace' && (isWriteTool || isCommandTool)) {
+  if (executionProfile === 'read_only_workspace' && !isReadOperation(toolName, args)) {
     return {
       kind: 'deny',
       args,
@@ -376,7 +388,7 @@ export function checkPermission(
     };
   }
 
-  if (toolName === 'read_file' || toolName === 'write_file' || toolName === 'list_directory' || toolName === 'delete_file' || toolName === 'edit_file' || toolName === 'grep' || toolName === 'glob') {
+  if (toolName === 'register_artifact' || toolName === 'read_file' || toolName === 'write_file' || toolName === 'list_directory' || toolName === 'delete_file' || toolName === 'edit_file' || toolName === 'grep' || toolName === 'glob') {
     const mode = isWriteTool ? 'write' : 'read';
     const targetPath = (args.path || args.file_path) as string;
     if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath) || !permissionGuard.checkFileSystem(targetPath, mode)
@@ -565,7 +577,7 @@ export function getPolicyTags(toolName: string, args: Record<string, unknown>, p
     }
   }
 
-  return tags;
+  return permissionGuard?.shouldRedactSensitiveOutput() ? tags.map(tag => String(redactSensitiveValue(tag))) : tags;
 }
 
 export function getToolMetadataPolicyTags(tool?: ToolDefinition): string[] {
@@ -574,6 +586,9 @@ export function getToolMetadataPolicyTags(tool?: ToolDefinition): string[] {
   }
 
   const tags = ['tool_category:plugin'];
+  if (tool.metadata?.pluginConnectionId) tags.push(`plugin_connection:${normalizePolicyTagValue(tool.metadata.pluginConnectionId)}`);
+  if (tool.metadata?.pluginPackageHash) tags.push(`plugin_package:${tool.metadata.pluginPackageHash}`);
+  if (tool.metadata?.pluginCatalogHash) tags.push(`plugin_catalog:${tool.metadata.pluginCatalogHash}`);
   const pluginId = normalizePolicyTagValue(tool.metadata.pluginId || '');
   const pluginScope = normalizePolicyTagValue(tool.metadata.pluginScope || '');
   const riskLevel = tool.metadata.riskLevel;

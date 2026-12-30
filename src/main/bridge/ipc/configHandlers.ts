@@ -1,4 +1,5 @@
 
+import { confirmFullAccess } from './fullAccessConfirmation';
 import { z } from 'zod';
 import { getWorkbenchConfig,saveWorkbenchConfig } from '../../services/workbenchConfigService';
 import { ipcMain } from 'electron';
@@ -37,8 +38,14 @@ function resolveProviderPayloadApiKey(payload: { id?: string; apiKey?: string })
 
 function registerConfigHandlers() {
   ipcMain.handle(KAIRO_INVOKE.configGetWorkbench, () => getWorkbenchConfig());
-  ipcMain.handle(KAIRO_INVOKE.configSaveWorkbench, (_,input) => {
+  ipcMain.handle(KAIRO_INVOKE.configSaveWorkbench, async (event,input) => {
     const value=parseIpcInput(WorkbenchSettingsInputSchema,input,'workbench settings');
+    const current = getWorkbenchConfig().permissions;
+    if (value.permissions.executionProfile === 'trusted_automation' &&
+        (current.executionProfile !== 'trusted_automation' || current.policy.approvalMode !== 'never') &&
+        !await confirmFullAccess(event.sender)) {
+      return { success: false, cancelled: true };
+    }
     saveWorkbenchConfig(value);return ipcSuccess();
   });
 
@@ -85,7 +92,7 @@ function registerConfigHandlers() {
 
   ipcMain.handle(KAIRO_INVOKE.configSaveModel, async (_, model) => {
     const payload = parseIpcInput(ModelConfigInputSchema, model, 'model config');
-    saveModelAndRefreshAgents(payload);
+    await saveModelAndRefreshAgents(payload);
     return ipcSuccess();
   });
 
@@ -97,7 +104,7 @@ function registerConfigHandlers() {
 
   ipcMain.handle(KAIRO_INVOKE.configSaveWebSearch, async (_, webSearch) => {
     const payload = parseIpcInput(WebSearchConfigInputSchema, webSearch, 'web search config');
-    saveWebSearchConfig(payload);
+    await saveWebSearchConfig(payload);
     return ipcSuccess();
   });
 

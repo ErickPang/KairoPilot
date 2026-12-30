@@ -1,3 +1,5 @@
+import { createDefaultPolicyConfig } from '../../shared/contracts';
+import { ITERATION_LIMIT_REACHED, MODEL_OUTPUT_TRUNCATED } from '../../shared/runLimits';
 import { useConversationFeed } from '../hooks/useConversationFeed';
 import { useSkillCompletion } from '../hooks/useSkillCompletion';
 import { SkillCompletionMenu } from './SkillCompletionMenu';
@@ -9,11 +11,13 @@ import {DelegationPanel} from './DelegationPanel';
 import {TaskWorkflowControls} from './TaskWorkflowControls';
 import {TaskPlanPanel} from './TaskPlanPanel';
 import {TaskQueuePanel} from './TaskQueuePanel';
+import { BackgroundJobsPanel } from './BackgroundJobsPanel';
 import {useAdaptiveResource} from '../hooks/useAdaptiveResource';
 import { InputRecoveryNotice } from './InputRecoveryNotice';
 import { AttachmentList } from './AttachmentList';
 import { ChatMessagesPanel } from './ChatMessagesPanel';
 import { useTaskDraft, type ComposerHandle } from '../hooks/useTaskDraft';
+import { DraftQuitError } from '../hooks/draftSaveQueue';
 import type { ExecutionProfile,ContextReference,TaskExecutionSettings,QueuedTaskMessage,RunSummary } from '../../shared/contracts';
 import React, { useEffect, useState } from 'react';
 import { AgentConfig, ChatAttachment, ModelConfig } from '../types';
@@ -26,6 +30,7 @@ import { KAIRO_INVOKE } from '../../shared/ipc';
 
 interface ChatInterfaceProps {
   run: RunSummary | null;
+  onResumeRun?: () => Promise<void>;
   onCancelRun: () => Promise<boolean | void>;
   approvalRequest?:ConfirmationRequest|null;
   onApprove:(scope?:import('../../shared/contracts').ApprovalDecisionScope)=>void;
@@ -57,7 +62,7 @@ interface ChatInterfaceProps {
 type PendingAttachmentFile = { path: string; name?: string; mimeType?: string };
 
 export const ChatInterface = React.memo(function ChatInterface({
-  run,onCancelRun,
+  run,onCancelRun,onResumeRun,
   approvalRequest,onApprove,onDeny,approvalBusy,
   input,
   setInput,
@@ -120,7 +125,7 @@ export const ChatInterface = React.memo(function ChatInterface({
     composerRef.current = {
       flush: flushDraft,
       flushForQuit: async () => {
-        if (preparingAttachments.current > 0) throw new Error('Attachment preparation is still in progress.');
+        if (preparingAttachments.current > 0) throw new DraftQuitError('preparation_pending');
         await flushForQuit();
       },
       addReference
@@ -132,10 +137,18 @@ export const ChatInterface = React.memo(function ChatInterface({
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const skillCompletion = useSkillCompletion(input, setInput, textareaRef, !draft.ready || draft.isRecovering || isQuitPending || Boolean(approvalRequest));
   const shouldAutoScrollRef = React.useRef(true);
+  const wasViewingHistory = React.useRef(false);
   const autoScrollFrameRef = React.useRef<number | null>(null);
   const autoScrollTimeoutRef = React.useRef<number | null>(null);
+  const stopAutoScroll = React.useCallback(() => {
+    shouldAutoScrollRef.current = false;
+    if (autoScrollTimeoutRef.current !== null) { window.clearTimeout(autoScrollTimeoutRef.current); autoScrollTimeoutRef.current = null; }
+    if (autoScrollFrameRef.current !== null) { window.cancelAnimationFrame(autoScrollFrameRef.current); autoScrollFrameRef.current = null; }
+  }, []);
   const lastAutoScrollAtRef = React.useRef(0);
   const activeProfile = activeAgent?.permissions.executionProfile;
+  const actualMode = activeAgent?.permissions.policy.approvalMode;
+  const customPolicy = activeProfile && actualMode && createDefaultPolicyConfig(activeProfile).approvalMode !== actualMode;
   const addAttachmentsFromPaths = React.useCallback(async (files: PendingAttachmentFile[]) => {
     const filteredFiles = files.filter((file) => file.path);
     if (filteredFiles.length === 0) {
@@ -183,13 +196,15 @@ export const ChatInterface = React.memo(function ChatInterface({
     }
   }, [addAttachmentsFromPaths]);
 
-  const submitMessage = React.useCallback(async () => {
+  const submitMessage = React.useCallback(async (delivery: 'next_turn' | 'next_step' = 'next_turn') => {
     if (sendBlocked || isPreparingAttachments || !draft.ready || draft.isRecovering || Boolean(draft.errorKind)) return;
     if (!input.trim() && attachments.length === 0 && references.length === 0) return;
     shouldAutoScrollRef.current = true;
+    const container = messagesContainerRef.current;
+    if (container) container.scrollTop = container.scrollHeight;
     await draft.send(async(revision) => {
       if(shouldQueue&&sessionId&&revision!==undefined){
-        await window.kairo.invoke(KAIRO_INVOKE.taskQueueAdd,{sessionId,draftRevision:revision,data:{input,referenceIds:references.map(item=>item.id),attachmentIds:attachments.map(item=>item.id)}});
+        await window.kairo.invoke(KAIRO_INVOKE.taskQueueAdd,{sessionId,draftRevision:revision,delivery,data:{input,referenceIds:references.map(item=>item.id),attachmentIds:attachments.map(item=>item.id)}});
         setInput(value=>value===input?'':value);queued.refresh();return true;
       }
       return handleSend(attachments,references,revision);
@@ -216,7 +231,7 @@ export const ChatInterface = React.memo(function ChatInterface({
     [models]
   );
 
-  const modelOptions=React.useMemo(()=>modelGroups.flatMap(group=>group.models.map(model=>({value:`${group.providerId}/${model.id}`,label:model.id,group:group.providerName}))),[modelGroups]);
+  const modelOptions=React.useMemo(()=>modelGroups.flatMap(group=>group.models.map(model=>({value:`${group.providerId}/${model.id}`,label:model.id,group:group.providerName,description:`${t('product.capability.images')}: ${t(`product.capability.${model.capabilities?.images||'unknown'}`)} · ${t('product.capability.tools')}: ${t(`product.capability.${model.capabilities?.tools||'unknown'}`)}`}))),[modelGroups,t]);
   const activeModelName=activeModelId?.slice((activeModelId.indexOf('/')+1))||t('chat.selectModel');
   const profileLabels:Record<ExecutionProfile,string>={chat_only:t('ui.profile.chat'),read_only_workspace:t('ui.profile.read'),approved_execution:t('ui.profile.confirm'),trusted_automation:t('ui.profile.auto')};
   const isImageResource = React.useCallback((value: string) => {
@@ -304,8 +319,19 @@ export const ChatInterface = React.memo(function ChatInterface({
     }
 
     const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-    shouldAutoScrollRef.current = distanceFromBottom < 96;
-  }, []);
+    shouldAutoScrollRef.current = !conversation.isHistory && distanceFromBottom < 96;
+  }, [conversation.isHistory]);
+
+  useEffect(() => {
+    if (conversation.isHistory) {
+      wasViewingHistory.current = true;
+    } else if (wasViewingHistory.current && conversation.data) {
+      wasViewingHistory.current = false;
+      shouldAutoScrollRef.current = true;
+      const container = messagesContainerRef.current;
+      if (container) container.scrollTop = container.scrollHeight;
+    }
+  }, [conversation.isHistory, conversation.data]);
 
   useEffect(() => {
     const container = messagesContainerRef.current;
@@ -315,8 +341,8 @@ export const ChatInterface = React.memo(function ChatInterface({
 
     updateAutoScrollState();
     const handleScroll = () => {
-      viewCache.set(viewKey, { ...viewCache.get(viewKey), scrollTop: container.scrollTop });
       updateAutoScrollState();
+      viewCache.set(viewKey, { ...viewCache.get(viewKey), scrollTop: shouldAutoScrollRef.current ? undefined : container.scrollTop });
     };
 
     container.addEventListener('scroll', handleScroll, { passive: true });
@@ -326,7 +352,7 @@ export const ChatInterface = React.memo(function ChatInterface({
   }, [updateAutoScrollState, viewCache, viewKey]);
 
   useEffect(() => {
-    if (!hasMessages) return;
+    if (!hasMessages || conversation.isHistory) return;
     if (!hasRestoredScroll.current && hasMessages) {
       hasRestoredScroll.current = true;
       const savedScroll = viewCache.get(viewKey)?.scrollTop;
@@ -353,6 +379,7 @@ export const ChatInterface = React.memo(function ChatInterface({
     autoScrollTimeoutRef.current = window.setTimeout(() => {
       autoScrollTimeoutRef.current = null;
       autoScrollFrameRef.current = window.requestAnimationFrame(() => {
+        if (!shouldAutoScrollRef.current) { autoScrollFrameRef.current = null; return; }
         const container = messagesContainerRef.current;
         if (container) {
           container.scrollTop = container.scrollHeight;
@@ -363,7 +390,7 @@ export const ChatInterface = React.memo(function ChatInterface({
         autoScrollFrameRef.current = null;
       });
     }, waitMs);
-  }, [loading, conversation.data, hasMessages, viewCache, viewKey]);
+  }, [loading, conversation.data, conversation.isHistory, hasMessages, viewCache, viewKey]);
 
   useEffect(() => {
     return () => {
@@ -457,13 +484,13 @@ export const ChatInterface = React.memo(function ChatInterface({
     // Handle file drops
     const files = Array.from(e.dataTransfer.files);
     if (files.length > 0) {
-      void addAttachmentsFromPaths(files
-        .map((file) => ({
-          path: (file as File & { path?: string }).path || '',
-          name: file.name,
-          mimeType: file.type
-        }))
-        .filter((file) => file.path));
+      try {
+        const pending = files.map(file => ({ path: window.kairo.getPathForFile(file), name: file.name, mimeType: file.type }));
+        if (pending.some(file => !file.path)) throw new Error(t('chat.droppedFileUnavailable'));
+        void addAttachmentsFromPaths(pending);
+      } catch {
+        setAttachmentError(t('chat.droppedFileUnavailable'));
+      }
       return;
     }
 
@@ -492,7 +519,7 @@ export const ChatInterface = React.memo(function ChatInterface({
 
 
       <ChatMessagesPanel
-        skills={skillCompletion.skills}
+        onNavigate={stopAutoScroll}
         onViewReference={onViewReference}
         containerRef={messagesContainerRef}
         sessionId={sessionId} run={currentRun} feed={conversation}
@@ -506,7 +533,12 @@ export const ChatInterface = React.memo(function ChatInterface({
       {sessionId&&<DelegationPanel sessionId={sessionId} loading={loading}/>}
       {sessionId&&<TaskPlanPanel sessionId={sessionId} onChanged={onTaskChanged}/>}
       {sessionId&&<TaskQueuePanel sessionId={sessionId} items={queueItems} contextLabel={`${activeModelId||''} · ${activeProfile?t(`config.executionProfile.${activeProfile}`):''}`} onChanged={queued.refresh}/>}
+      {sessionId && <BackgroundJobsPanel key={sessionId} sessionId={sessionId} active={isExecuting}/>}
       {queued.error&&<p role="alert" className="workbench-error">{queued.error}</p>}
+      {currentRun?.status === 'paused' && onResumeRun && <div className="workbench-archive-banner" data-run-continuation>
+        <span>{t(currentRun.error === MODEL_OUTPUT_TRUNCATED ? 'progress.outputTruncated' : currentRun.error === ITERATION_LIMIT_REACHED ? 'progress.iterationLimit' : 'progress.paused')}</span>
+        <button type="button" data-resume-run disabled={approvalBusy || isQuitPending} onClick={() => void onResumeRun()}>{t('chat.resumeRun')}</button>
+      </div>}
       <div className="input-container">
         {approvalCard}
         <div className="input-box" style={{display:approvalRequest?'none':undefined}} aria-hidden={Boolean(approvalRequest)}>
@@ -558,11 +590,15 @@ export const ChatInterface = React.memo(function ChatInterface({
           )}
           <div className="input-actions">
             <TaskWorkflowControls canAttach={Boolean(sessionId&&canQueue&&!isPreparingAttachments&&!isQuitPending)} sessionId={sessionId} settings={taskSettings} disabled={isRunBlocked || isPreparingAttachments || !sessionId} onAttach={()=>void handleAttachClick()} onChanged={onTaskChanged}/>
-            <Select className="workbench-permission" variant="inline" placement="top" aria-label={t('workbench.taskProfile')} icon={activeProfile==='trusted_automation'?<Shield size={15}/>:<Hand size={15}/>} value={activeProfile||'chat_only'} disabled={isRunBlocked} onChange={value=>onProfileChange?.(value as ExecutionProfile)} options={(['chat_only','read_only_workspace','approved_execution','trusted_automation'] as const).map(profile=>({value:profile,label:profileLabels[profile],description:t(`config.executionProfile.${profile}`)}))}/>
+            <Select className="workbench-permission" variant="inline" placement="top" aria-label={t('workbench.taskProfile')} icon={activeProfile==='trusted_automation'?<Shield size={15}/>:<Hand size={15}/>} value={activeProfile||'chat_only'} disabled={isRunBlocked || !sessionId}
+              displayValue={customPolicy ? t('ui.profile.existing') : undefined}
+              title={customPolicy ? t('ui.profile.existingHelp', { mode: t(`config.approvalMode.${actualMode}`) }) : t('workbench.capabilityLimitsHelp')}
+              onChange={value=>{ if (value !== activeProfile || customPolicy || !taskSettings?.approvalPolicyVersion) onProfileChange?.(value as ExecutionProfile); }} options={(['chat_only','read_only_workspace','approved_execution','trusted_automation'] as const).map(profile=>({value:profile,label:profileLabels[profile],description:t(`config.executionProfileDetail.${profile}`)}))}/>
             <span className="composer-action-spacer"/>
             <Select className="model-switcher" variant="inline" align="end" placement="top" searchable aria-label={t('chat.selectModelTitle')} title={activeModelId||t('chat.selectModel')} displayValue={activeModelName} value={activeModelId||''} disabled={isRunBlocked} onChange={onModelChange} options={modelOptions} footer={onOpenModelSettings&&<button type="button" onClick={onOpenModelSettings}>{t('workbench.manageModels')}</button>}/>
+            {isExecuting && !approvalRequest && shouldQueue && input.trim() && !attachments.length && !references.length && !currentRun?.executionContext?.planId && <button type="button" className="composer-queue-btn" data-steer-send disabled={sendBlocked || !draft.ready || draft.isRecovering || Boolean(draft.errorKind)} onClick={() => void submitMessage('next_step')} title={t('runtime.nextStepHelp')}>{t('runtime.nextStep')}</button>}
             {isExecuting && !approvalRequest && shouldQueue && (input.trim() || attachments.length > 0 || references.length > 0) && <button type="button" className="composer-queue-btn" data-queue-send disabled={sendBlocked || isPreparingAttachments || !draft.ready || draft.isRecovering || Boolean(draft.errorKind)} onClick={() => void submitMessage()} title={`${t('batch1.addToQueue')} · Enter`}>{t('batch1.addToQueue')}</button>}
-            {isExecuting && !approvalRequest ? stopButton : <button type="button" className="send-btn" onClick={submitMessage} disabled={sendBlocked || isPreparingAttachments || !draft.ready || draft.isRecovering || Boolean(draft.errorKind) || (!input.trim() && attachments.length === 0 && references.length === 0)} data-queue-send={shouldQueue||undefined} title={`${t(shouldQueue?'batch1.addToQueue':'chat.send')} · Enter`} aria-label={t(shouldQueue?'batch1.addToQueue':'chat.send')}>
+            {isExecuting && !approvalRequest ? stopButton : <button type="button" className="send-btn" onClick={() => void submitMessage()} disabled={sendBlocked || isPreparingAttachments || !draft.ready || draft.isRecovering || Boolean(draft.errorKind) || (!input.trim() && attachments.length === 0 && references.length === 0)} data-queue-send={shouldQueue||undefined} title={`${t(shouldQueue?'batch1.addToQueue':'chat.send')} · Enter`} aria-label={t(shouldQueue?'batch1.addToQueue':'chat.send')}>
               <ArrowUp size={18} />
             </button>}
           </div>

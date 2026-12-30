@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const state=vi.hoisted(()=>({cancel:vi.fn(),clear:vi.fn(),recover:vi.fn(),intelligence:vi.fn(),queue:vi.fn(),create:vi.fn(),children:vi.fn(),memory:vi.fn(),live:vi.fn(),gate:vi.fn()}));
 vi.mock('../assistant/agentRuntime',()=>({cancelActiveAgentRuntimes:state.cancel,clearAgentRuntimes:state.clear}));
+vi.mock('../store/workbench',()=>({cleanupDeletedProjectUploads:async()=>true}));
 vi.mock('../store/chat',()=>({recoverInterruptedRuns:state.recover}));
 vi.mock('../store/intelligence',()=>({recoverIntelligenceWork:state.intelligence}));
 vi.mock('../store/taskQueue',()=>({recoverTaskQueue:state.queue}));

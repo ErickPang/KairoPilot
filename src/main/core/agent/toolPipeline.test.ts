@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { PermissionGuard } from '../security/permissions';
@@ -9,6 +11,7 @@ const chatStoreMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../store/chat', () => ({
+  getRunById: () => null,
   createRunStep: chatStoreMocks.createRunStep,
   updateRunStep: chatStoreMocks.updateRunStep,
   updateToolCallRecord: chatStoreMocks.updateToolCallRecord
@@ -24,6 +27,13 @@ import {
 } from './toolPipeline';
 
 describe('toolPipeline', () => {
+  it('requires per-call approval for external tools and blocks them in read-only tasks', () => {
+    for (const profile of ['read_only_workspace', 'chat_only', 'approved_execution'] as const) {
+      const guard = new PermissionGuard({ executionProfile: profile, fileSystem: { read: true, write: true, allowedPaths: ['/tmp'] }, shell: { enabled: true, allowedCommands: ['node'] }, network: { enabled: true }, policy: { approvalMode: 'on_write' } });
+      expect(checkPermission(guard, 'plugin_fixture__echo', {})).toMatchObject({ kind: profile === 'approved_execution' ? 'approval' : 'deny' });
+      expect(guard.getToolRiskLevel('plugin_fixture__echo')).toBe('high');
+    }
+  });
   beforeEach(() => {
     chatStoreMocks.createRunStep.mockReset();
     chatStoreMocks.updateRunStep.mockReset();
@@ -81,7 +91,7 @@ describe('toolPipeline', () => {
       query: 'KairoPilot'
     });
 
-    expect(decision.kind).toBe('approval');
+    expect(decision.kind).toBe('allow');
   });
 
   it('允许使用 URL 前缀白名单放行 fetch_webpage', () => {
@@ -96,7 +106,7 @@ describe('toolPipeline', () => {
       url: 'https://docs.anthropic.com/en/docs/agents-and-tools/tool-use'
     });
 
-    expect(decision.kind).toBe('approval');
+    expect(decision.kind).toBe('allow');
   });
 
   it('在 chat_only 档位下拒绝读取类工具', () => {
@@ -171,7 +181,7 @@ describe('toolPipeline', () => {
       'skill:demo-skill',
       'skill_script:scripts/demo.py',
       'risk:high',
-      'approval_mode:on_external',
+      'approval_mode:on_change',
       'scope:allowed_paths',
       'data_class:project',
       'policy:redaction_enabled',
@@ -314,6 +324,37 @@ describe('toolPipeline', () => {
     }
   });
 
+  it('rejects overlapping file mutations while allowing unrelated paths and later retries', async () => {
+    const root = tmpdir();
+    const target = path.join(root, 'parallel-file-test', 'report');
+    const guard = new PermissionGuard({
+      executionProfile: 'approved_execution', fileSystem: { read: true, write: true, allowedPaths: [root] },
+      network: { enabled: false }, shell: { enabled: false, allowedCommands: [] }
+    });
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const execute = vi.fn().mockImplementationOnce(() => blocked).mockResolvedValue({ ok: true });
+    const tool = { name: 'write_file', metadata: { source: 'builtin' as const }, description: '', parameters: z.object({}), execute };
+    const appendToolMessage = vi.fn();
+    const write = (runId: string, file: string) => executeApprovedTool({
+      runId, tool, toolName: tool.name, args: { path: file }, callId: runId, permissionGuard: guard,
+      policyTags: [], emitUpdate: vi.fn(), appendToolMessage
+    });
+
+    const first = write('A', target);
+    try {
+      await write('B', target);
+      expect(appendToolMessage).toHaveBeenCalledWith('write_file', 'B', expect.stringContaining('modifying this path'));
+      await write('C', path.join(root, 'elsewhere'));
+      expect(execute).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+      await first;
+    }
+    await write('B-retry', target);
+    expect(execute).toHaveBeenCalledTimes(3);
+  });
+
   it('在工具执行成功时更新步骤、审计和消息', async () => {
     chatStoreMocks.createRunStep.mockReturnValue({ id: 'result-step' });
     const emitUpdate = vi.fn();
@@ -370,11 +411,11 @@ describe('toolPipeline', () => {
     expect(appendToolMessage).toHaveBeenCalledWith('test_tool', 'call-1', JSON.stringify({ ok: true }));
   });
 
-  it('工具返回后若已取消，丢弃工具输出且不写入成功审计', async () => {
+  it('工具已经返回确定结果时保留结果，取消只终止后续调用', async () => {
     const emitUpdate = vi.fn();
     const appendToolMessage = vi.fn();
     const auditLog = vi.fn();
-    const shouldInterrupt = vi.fn().mockReturnValue({
+    const shouldInterrupt = vi.fn().mockReturnValueOnce(null).mockReturnValue({
       kind: 'cancel',
       reason: 'Run cancelled by user.'
     });
@@ -407,19 +448,10 @@ describe('toolPipeline', () => {
       appendToolMessage
     });
 
-    expect(chatStoreMocks.updateRunStep).toHaveBeenCalledWith('tool-step', expect.objectContaining({
-      status: 'cancelled',
-      output: expect.objectContaining({
-        discardedToolOutput: true
-      })
-    }));
-    expect(chatStoreMocks.updateToolCallRecord).toHaveBeenCalledWith('record-tool', {
-      status: 'cancelled'
-    });
-    expect(auditLog).not.toHaveBeenCalled();
-    expect(appendToolMessage).toHaveBeenCalledWith('slow_tool', 'call-tool', JSON.stringify({
-      interrupted: true, reason: 'Run cancelled by user.', sideEffectsMayExist: true
-    }));
+    expect(chatStoreMocks.updateRunStep).toHaveBeenCalledWith('tool-step', expect.objectContaining({ status: 'completed' }));
+    expect(chatStoreMocks.updateToolCallRecord).toHaveBeenCalledWith('record-tool', { status: 'success', result: { ok: true } });
+    expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ result: { ok: true } }));
+    expect(appendToolMessage).toHaveBeenCalledWith('slow_tool', 'call-tool', JSON.stringify({ ok: true }));
     // The engine persists the authoritative checkpoint before emitting a terminal event.
     expect(emitUpdate).not.toHaveBeenCalledWith(undefined, expect.objectContaining({ type: 'run-cancelled' }));
   });

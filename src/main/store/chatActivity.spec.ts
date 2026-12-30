@@ -123,8 +123,8 @@ class FakeDatabase {
       return row ? { run_id: row.run_id } : undefined;
     }
 
-    if (sql === 'SELECT snapshot FROM context_snapshots WHERE run_id = ? ORDER BY created_at DESC LIMIT 1') {
-      const rows = filterRows('context_snapshots', 'run_id', args[0]).sort(compareByNumber('created_at', 'desc'));
+    if (sql === 'SELECT snapshot FROM context_snapshots WHERE run_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1') {
+      const rows = filterRows('context_snapshots', 'run_id', args[0]).sort((left, right) => Number(right.created_at) - Number(left.created_at) || Number(right.rowid) - Number(left.rowid));
       return rows[0] ? { snapshot: rows[0].snapshot } : undefined;
     }
 
@@ -151,7 +151,7 @@ class FakeDatabase {
       return clone(findRow('runs', 'id', args[0]));
     }
 
-    if (sql === 'SELECT id, session_id, agent_id, goal, user_input, status, final_response, error, waiting_approval_id, created_at, updated_at, started_at, completed_at, execution_context FROM runs WHERE session_id = ? ORDER BY updated_at DESC, created_at DESC LIMIT 1') {
+    if (sql === 'SELECT id, session_id, agent_id, goal, user_input, status, final_response, error, waiting_approval_id, created_at, updated_at, started_at, completed_at, execution_context FROM runs INDEXED BY idx_runs_session_updated_at WHERE session_id = ? ORDER BY updated_at DESC, created_at DESC, rowid DESC LIMIT 1') {
       const rows = filterRows('runs', 'session_id', args[0]).sort(compareRuns);
       return clone(rows[0]);
     }
@@ -410,7 +410,7 @@ function compareRuns(left: TableRow, right: TableRow) {
     return updatedDelta;
   }
 
-  return Number(right.created_at ?? 0) - Number(left.created_at ?? 0);
+  return Number(right.created_at ?? 0) - Number(left.created_at ?? 0) || Number(right.rowid) - Number(left.rowid);
 }
 
 function compareApprovals(left: TableRow, right: TableRow) {

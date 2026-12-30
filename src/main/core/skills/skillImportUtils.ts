@@ -1,4 +1,4 @@
-import { execFile } from 'child_process'
+import { readBoundedZip } from '../security/boundedZip'
 import fs from 'fs/promises'
 import path from 'path'
 import {
@@ -11,43 +11,55 @@ import {
   parseSkillFrontmatter
 } from './skillStoreUtils'
 
-export function escapePowerShellLiteral(value: string) {
-  return value.replace(/'/g, "''")
+const MAX_SKILL_ARCHIVE_BYTES = 64 * 1024 * 1024
+
+function validateSkillPaths(entries: Map<string, Buffer>) {
+  const paths = new Map<string, boolean>()
+  for (const name of entries.keys()) {
+    const key = name.replace(/\/$/, '').normalize('NFC').toLowerCase()
+    const parts = key.split('/')
+    if (Buffer.byteLength(key) > 4096 || parts.length > 128 || parts.some(part => /[. ]$/.test(part) || /[<>"|?*]/.test(part)
+        || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/.test(part))) {
+      throw new Error(SKILL_IMPORT_ERROR.invalidFilePath)
+    }
+    paths.set(key, name.endsWith('/'))
+  }
+  for (const key of paths.keys()) {
+    for (let index = key.indexOf('/'); index >= 0; index = key.indexOf('/', index + 1)) {
+      if (paths.get(key.slice(0, index)) === false) throw new Error(SKILL_IMPORT_ERROR.invalidFilePath)
+    }
+  }
 }
 
-export async function execFileCommand(command: string, args: string[]) {
-  await new Promise<void>((resolve, reject) => {
-    execFile(command, args, { windowsHide: true }, (error) => {
-      if (error) {
-        reject(new Error(SKILL_IMPORT_ERROR.extractFailed))
-        return
-      }
-
-      resolve()
-    })
-  })
+async function readSkillArchive(sourceFile: string) {
+  const source = await fs.open(sourceFile, 'r')
+  try {
+    const { size } = await source.stat()
+    if (size > MAX_SKILL_ARCHIVE_BYTES) throw new Error(SKILL_IMPORT_ERROR.invalidArchive)
+    const bytes = Buffer.alloc(size)
+    let offset = 0
+    while (offset < size) {
+      const { bytesRead } = await source.read(bytes, offset, size - offset, offset)
+      if (!bytesRead) throw new Error(SKILL_IMPORT_ERROR.invalidArchive)
+      offset += bytesRead
+    }
+    return readBoundedZip(bytes, { entries: 4096, totalBytes: 128 * 1024 * 1024 })
+  } finally {
+    await source.close()
+  }
 }
 
 export async function extractImportedSkillArchive(sourceFile: string, targetDir: string) {
-  await fs.rm(targetDir, { recursive: true, force: true })
-  await fs.mkdir(targetDir, { recursive: true })
-
-  if (process.platform === 'win32') {
-    await execFileCommand('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      `Expand-Archive -LiteralPath '${escapePowerShellLiteral(sourceFile)}' -DestinationPath '${escapePowerShellLiteral(targetDir)}' -Force`
-    ])
-    return
+  const entries = await readSkillArchive(sourceFile).catch(() => { throw new Error(SKILL_IMPORT_ERROR.invalidArchive) })
+  validateSkillPaths(entries)
+  await fs.mkdir(path.dirname(targetDir), { recursive: true })
+  await fs.mkdir(targetDir, { mode: 0o700 })
+  for (const [name, content] of entries) {
+    const target = path.join(targetDir, name)
+    const directory = name.endsWith('/')
+    await fs.mkdir(directory ? target : path.dirname(target), { recursive: true })
+    if (!directory) await fs.writeFile(target, content, { flag: 'wx', mode: 0o600 })
   }
-
-  if (process.platform === 'darwin') {
-    await execFileCommand('ditto', ['-x', '-k', sourceFile, targetDir])
-    return
-  }
-
-  await execFileCommand('unzip', ['-q', sourceFile, '-d', targetDir])
 }
 
 export async function findImportedSkillFiles(baseDir: string, fileName: string): Promise<string[]> {

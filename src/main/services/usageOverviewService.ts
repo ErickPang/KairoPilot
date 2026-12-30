@@ -20,7 +20,7 @@ export function getUsageOverview(projectId?:string):UsageOverview{
  const db=getDb();const {whereClause,params}=buildMonitoringWhereClause({projectId});
  const rows=db.prepare(`WITH usage_records AS (
    SELECT role,content,timestamp,usage,tool_calls,model,session_id,'main' AS source FROM messages
-   UNION ALL SELECT 'assistant',purpose,timestamp,usage,NULL,model,session_id,CASE WHEN purpose='project-memory' THEN 'memory' ELSE 'delegation' END FROM auxiliary_usage
+   UNION ALL SELECT 'assistant',purpose,timestamp,usage,NULL,model,session_id,CASE WHEN purpose='project-memory' THEN 'memory' WHEN purpose LIKE 'main-attempt:%' THEN 'main' ELSE 'delegation' END FROM auxiliary_usage
   ), candidates AS (
    SELECT date(messages.timestamp/1000,'unixepoch','localtime') AS date,COALESCE(NULLIF(messages.model,''),'Unknown') AS model,messages.source,
     CASE WHEN json_valid(messages.usage) THEN messages.usage ELSE '{}' END AS usage
@@ -32,6 +32,6 @@ export function getUsageOverview(projectId?:string):UsageOverview{
     SUM(CASE WHEN json_type(usage,'$.prompt_tokens') IN ('integer','real') THEN MAX(0,json_extract(usage,'$.prompt_tokens')) ELSE 0 END) AS prompt,
     SUM(CASE WHEN json_type(usage,'$.completion_tokens') IN ('integer','real') THEN MAX(0,json_extract(usage,'$.completion_tokens')) ELSE 0 END) AS completion,
     SUM(json_extract(usage,'$.total_tokens')) AS total FROM reported GROUP BY date,model,source`).all(...params) as Group[];
- const activity=db.prepare(`SELECT COUNT(*) AS runCount,COUNT(DISTINCT date(runs.created_at/1000,'unixepoch','localtime')) AS activeDays FROM runs JOIN sessions ON sessions.id=runs.session_id ${projectId?'WHERE sessions.project_id=?':''}`).get(...(projectId?[projectId]:[])) as {runCount:number;activeDays:number};
+ const activity=db.prepare(`SELECT COUNT(*) AS runCount,COUNT(DISTINCT date(runs.created_at/1000,'unixepoch','localtime')) AS activeDays FROM runs JOIN sessions ON sessions.id=runs.session_id WHERE runs.id NOT LIKE 'fork:%' ${projectId?'AND sessions.project_id=?':''}`).get(...(projectId?[projectId]:[])) as {runCount:number;activeDays:number};
  return aggregateUsageOverview(rows,activity);
 }

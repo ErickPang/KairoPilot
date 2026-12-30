@@ -1,4 +1,4 @@
-import type { ComponentProps } from 'react';
+import { memo, type ComponentProps } from 'react';
 import { Sidebar } from './Sidebar';
 import { SidebarIdentityFooter } from './SidebarIdentityFooter';
 import { useTranslation } from '../hooks/useTranslation';
@@ -15,11 +15,11 @@ interface Props {
   sidebar: ComponentProps<typeof Sidebar>;
 }
 
-export function WorkbenchNavigation(props: Props) {
+export const WorkbenchNavigation = memo(function WorkbenchNavigation(props: Props) {
   const { t } = useTranslation();
   return <aside className={`workbench-navigation ${props.collapsed ? 'is-collapsed' : ''} ${props.hidden ? 'is-settings-hidden' : ''}`}>
     <div className="workbench-task-navigation"><Sidebar key={props.agentId} {...props.sidebar}/></div>
     {props.disabled && <p className="workbench-navigation-hint">{t('workbench.navigationLocked')}</p>}
     <SidebarIdentityFooter name={props.name} disabled={props.disabled} onOpenSettings={props.onOpenSettings}/>
   </aside>;
-}
+});

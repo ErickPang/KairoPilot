@@ -15,7 +15,7 @@ const roots: string[] = [];
 beforeEach(() => { store.insertArtifact.mockReset(); store.insertVerification.mockReset(); });
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
 describe('trusted task evidence', () => {
-  it('captures the user’s existing text before a real file write and records only the associated path', async () => {
+  it.each([false, true])('records a confirmed file write even if cancellation followed (interrupted=%s)', async interrupted => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kairo-evidence-test-')); roots.push(root);
     const target = path.join(root, 'proof.txt');
     await fs.writeFile(target, 'USER_EXISTING');
@@ -23,13 +23,13 @@ describe('trusted task evidence', () => {
     const args = { path: target, content: 'TOOL_OUTPUT' };
     const file = await prepareTaskEvidence(WriteFileTool, args, guard);
     const output = await WriteFileTool.execute(args);
-    await recordTaskEvidence({ runId: 'r', toolCallId: 'call', tool: WriteFileTool, args, output, guard, file, interrupted: false });
+    await recordTaskEvidence({ runId: 'r', toolCallId: 'call', tool: WriteFileTool, args, output, guard, file, interrupted });
     expect(store.insertArtifact).toHaveBeenCalledWith(expect.objectContaining({ runId: 'r', sessionId: 's', path: target, operation: 'modified', diffAvailable: true }), 'USER_EXISTING', 'TOOL_OUTPUT');
   });
-  it('does not turn failed/interrupted writes or assistant assertions into artifact evidence', async () => {
+  it('does not turn failed writes into artifact evidence', async () => {
     const guard = {} as PermissionGuard;
     await recordTaskEvidence({ runId: 'r', toolCallId: 'call', tool: WriteFileTool, args: {}, output: toolError('failed'), guard, file: { target: '/synthetic', before: {} }, interrupted: false });
-    await recordTaskEvidence({ runId: 'r', toolCallId: 'call', tool: WriteFileTool, args: {}, output: toolOk({}), guard, file: { target: '/synthetic', before: {} }, interrupted: true });
+    await recordTaskEvidence({ runId: 'r', toolCallId: 'call', tool: WriteFileTool, args: {}, output: toolError('interrupted without a confirmed result'), guard, file: { target: '/synthetic', before: {} }, interrupted: true });
     expect(store.insertArtifact).not.toHaveBeenCalled();
   });
   it.each([0, 7, undefined])('records the actual verification exit code %s separately from run completion', async (exitCode) => {

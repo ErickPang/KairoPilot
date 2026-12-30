@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { RuntimeSupportState } from './runtimeSupportState';
 
 describe('RuntimeSupportState', () => {
-  it('在同一 session 内不会为每个新 run 重复公告技能目录', () => {
+  it('技能目录按会话隔离，恢复后仅向新会话重新公告', () => {
     const supportState = new RuntimeSupportState();
     const snapshot = {
       fingerprint: 'skills-v1',
@@ -16,9 +16,12 @@ describe('RuntimeSupportState', () => {
     };
 
     const firstSummary = supportState.resolveAvailableSkillsSummary('run-1', 'session-1', snapshot, true);
-    const secondSummary = supportState.resolveAvailableSkillsSummary('run-2', 'session-1', snapshot, true);
+    const restored = new RuntimeSupportState();
+    restored.restore(supportState.snapshot());
+    const secondSummary = restored.resolveAvailableSkillsSummary('run-2', 'session-1', snapshot, true);
 
     expect(firstSummary).toContain('issue-triage');
     expect(secondSummary).toBe('');
+    expect(restored.resolveAvailableSkillsSummary('run-3', 'session-2', snapshot, true)).toBe(snapshot.fullSummary);
   });
 });

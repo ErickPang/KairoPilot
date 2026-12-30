@@ -4,8 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const tempDirs: string[] = []
-const originalAppRoot = process.env.APP_ROOT
-const originalResourcesPath = process.resourcesPath
+const originalResourcesPath = Object.getOwnPropertyDescriptor(process, 'resourcesPath')
 const originalCwd = process.cwd()
 
 const mockElectronState = {
@@ -40,14 +39,14 @@ beforeEach(() => {
   vi.resetModules()
   mockElectronState.appPath = ''
   mockElectronState.isPackaged = false
-  process.env.APP_ROOT = ''
-  setResourcesPath(originalResourcesPath)
+  vi.stubEnv('APP_ROOT', '')
   process.chdir(originalCwd)
 })
 
 afterEach(async () => {
-  process.env.APP_ROOT = originalAppRoot
-  setResourcesPath(originalResourcesPath)
+  vi.unstubAllEnvs()
+  if (originalResourcesPath) Object.defineProperty(process, 'resourcesPath', originalResourcesPath)
+  else Reflect.deleteProperty(process, 'resourcesPath')
   process.chdir(originalCwd)
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })))
 })
@@ -61,7 +60,7 @@ describe('appRuntime', () => {
     await fs.mkdir(path.join(appRoot, 'skills'), { recursive: true })
     await fs.mkdir(unrelatedCwd, { recursive: true })
 
-    process.env.APP_ROOT = appRoot
+    vi.stubEnv('APP_ROOT', appRoot)
     process.chdir(unrelatedCwd)
     mockElectronState.appPath = path.join(rootDir, 'dist-electron')
 

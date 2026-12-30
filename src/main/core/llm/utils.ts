@@ -96,7 +96,16 @@ export function resolveOpenAICompatibleApiKey(_provider: ProviderType, apiKey: s
 
 export function normalizeOpenAICompatibleError(provider: ProviderType, action: string, error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error);
-  return new Error(`[${provider}] ${action} failed: ${message}`);
+  const normalized = new Error(`[${provider}] ${action} failed: ${message}`);
+  if (error && typeof error === 'object') {
+    const original = error as { status?: unknown; headers?: { get?: (name: string) => string | null; [name: string]: unknown } };
+    const retryAfter = typeof original.headers?.get === 'function' ? original.headers.get('retry-after') : original.headers?.['retry-after'];
+    Object.assign(normalized, {
+      ...(typeof original.status === 'number' ? { status: original.status } : {}),
+      ...(typeof retryAfter === 'string' && retryAfter.length <= 100 ? { retryAfter } : {})
+    });
+  }
+  return normalized;
 }
 
 export function shouldRetryOpenAIStreamWithoutUsageOptions(error: unknown): boolean {

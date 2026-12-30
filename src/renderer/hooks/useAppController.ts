@@ -79,7 +79,6 @@ export function useAppController(beforeNavigate?: () => Promise<void>) {
   const {
     activeAgentName,
     agents,
-    availableModels,
     describeProvider,
     fetchModels,
     handleDeleteModel,
@@ -98,6 +97,7 @@ export function useAppController(beforeNavigate?: () => Promise<void>) {
     loadSessions
   });
   const {
+    handleResumeRun,
     handleCancelRun,
     handleConfirm,
     handleCreateSession,
@@ -123,7 +123,7 @@ export function useAppController(beforeNavigate?: () => Promise<void>) {
     updateSessionContext
   });
 
-  const handleArchiveTask = async (sessionId: string, archived: boolean) => {
+  const handleArchiveTask = useCallback(async (sessionId: string, archived: boolean) => {
     if (isRequestPending || isRunUnsettled(getSessionContext().latestRun)) return false;
     const success = await archiveTaskWithFeedback({
       saveDraft: async () => { await beforeNavigate?.(); },
@@ -133,7 +133,7 @@ export function useAppController(beforeNavigate?: () => Promise<void>) {
     });
     if (success) updateSessionContext((current) => current.appNotice?.source === 'archive_task' ? { appNotice: null } : {});
     return success;
-  };
+  }, [beforeNavigate, getSessionContext, isRequestPending, loadSessions, reportAppError, updateSessionContext]);
   const activeSummary = sessions.find((session) => session.id === sessionContext.activeSessionId);
   const activityVersion = activeSummary?.activityVersion || 0;
   const readVersion = activeSummary?.readVersion || 0;
@@ -161,13 +161,13 @@ export function useAppController(beforeNavigate?: () => Promise<void>) {
     activeTab,
     agents,
     actionConfirmation,
-    availableModels,
     confirmationRequest: sessionContext.confirmationRequest,
     reportAppError,
     reportAppNotice,
     describeProvider,
     fetchModels,
     handleArchiveTask,
+    handleResumeRun,
     handleCancelRun,
     handleConfirm,
     handleCreateSession,

@@ -39,6 +39,7 @@ export async function prepareAbruptExit(invoke: Invoke, output: string, assert: 
   const target = path.join(task.executionRoot!, 'must-not-write-after-restart.txt');
   const waiting = await invoke<AgentRuntimeInvokeResult>(C.agentChat, { sessionId: task.id, content: `WRITE_APPROVAL TARGET=${target}` });
   assert(waiting.status === 'waiting_approval', 'lifecycle: abrupt-exit fixture contains a real unapproved write checkpoint');
+  if (!waiting.runId || !waiting.approvalId) throw new Error('Missing run or approval for restart fixture');
   const running = createRun(task.id, 'workbench', 'Interrupted running fixture');
   const step = createRunStep(running.id, 'tool_call', 'Interrupted tool', { status: 'running' });
   createToolCallRecord(running.id, step.id, 'read_file', { path: target });

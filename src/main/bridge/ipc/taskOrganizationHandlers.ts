@@ -1,5 +1,6 @@
-import { getConversationPage, getConversationDetails } from '../../store/conversation';
-import { updateTaskSettings } from '../../services/taskSettingsService';
+import { getConversationPage, getConversationDetails, getConversationNavigation } from '../../store/conversation';
+import { confirmFullAccess } from './fullAccessConfirmation';
+import { requireTask, updateTaskSettings } from '../../services/taskSettingsService';
 import {IntelligenceBudgetSchema} from '../../../shared/intelligencePolicy';
 import { getActiveSessionSummary, getSessionMessagePage, querySessionPage } from '../../store/taskPages';
 import { ipcMain } from 'electron';
@@ -13,20 +14,29 @@ const draft = session.extend({ revision: z.number().int().nonnegative(), data: z
 
 export function registerTaskOrganizationHandlers() {
   ipcMain.handle(KAIRO_INVOKE.chatConversation, (_, value) => {
+    const query = session.extend({ before: z.number().int().positive().optional(), aroundRunId: id.optional() }).strict()
+      .refine(input => input.before === undefined || input.aroundRunId === undefined).parse(value);
+    return getConversationPage(query.sessionId, query.before, query.aroundRunId);
+  });
+  ipcMain.handle(KAIRO_INVOKE.chatConversationNavigation, (_, value) => {
     const query = session.extend({ before: z.number().int().positive().optional() }).strict().parse(value);
-    return getConversationPage(query.sessionId, query.before);
+    return getConversationNavigation(query.sessionId, query.before);
   });
   ipcMain.handle(KAIRO_INVOKE.chatConversationDetails, (_, value) => {
     const query = session.extend({ itemId: id }).strict().parse(value);
     return getConversationDetails(query.sessionId, query.itemId);
   });
-  ipcMain.handle(KAIRO_INVOKE.chatUpdateTaskSettings,(_,value)=> {
+  ipcMain.handle(KAIRO_INVOKE.chatUpdateTaskSettings,async(event,value)=> {
     const input=z.object({sessionId:id,model:z.string().min(1).max(500).optional(),executionProfile:z.enum(['chat_only','read_only_workspace','approved_execution','trusted_automation']).optional(),templateId:id.nullable().optional(),workflow:z.enum(['direct','plan']).optional(),delegation:z.enum(['off','auto','manual']).optional(),intelligenceBudget:IntelligenceBudgetSchema.optional()}).strict().parse(value);
+    if (input.executionProfile === 'trusted_automation') {
+      const task = requireTask(input.sessionId);
+      if (!await confirmFullAccess(event.sender, task.title)) return task;
+    }
     return updateTaskSettings(input.sessionId,input);
   });
   const cursor = z.object({ updatedAt: z.number().int().nonnegative(), id });
   ipcMain.handle(KAIRO_INVOKE.chatQuerySessions, (_, value) => {
-    const query = z.object({ projectId: id.nullable().optional(), filter: z.enum(['open', 'archived', 'unread', 'all']).optional(), search: z.string().max(1000).optional(), limit: z.number().int().min(1).max(100).optional(), before: cursor.optional(), includeSessionId: id.optional(), includeActiveSession: z.boolean().optional() }).strict().parse(value || {});
+    const query = z.object({ hideEmpty: z.boolean().optional(), includeAttention: z.boolean().optional(), projectId: id.nullable().optional(), filter: z.enum(['open', 'archived', 'unread', 'all']).optional(), search: z.string().max(1000).optional(), limit: z.number().int().min(1).max(100).optional(), before: cursor.optional(), includeSessionId: id.optional(), includeActiveSession: z.boolean().optional() }).strict().parse(value || {});
     return querySessionPage(undefined,query);
   });
   ipcMain.handle(KAIRO_INVOKE.chatGetActiveSummary, () => getActiveSessionSummary(undefined));

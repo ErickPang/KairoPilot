@@ -1,8 +1,9 @@
+import type { PromptLifecyclePreview } from './promptLifecycle';
 import { ApprovalRecord, ContextAssemblyLayerSummary, RunContextSummary, RunStep, RunSummary } from '../../../shared/contracts';
 import { ChatMessage } from '../llm/types';
 import {buildCompactedHistorySummary,buildSelectedToolResults} from './compactor';
 import {assertRequestFits,estimateMessagesTokens,estimateToolTokens,requestLimits,ContextBudgetExceeded} from './requestBudget';
-import {historyGroups,compactToolResult} from './historySelection';
+import {historyGroupIndices,compactToolResult} from './historySelection';
 import type {ToolDefinition} from '../llm/types';
 import {
   buildMemoryDigest,
@@ -12,6 +13,7 @@ import {
 /** Context is rebuilt from current inputs; no count-based cache can retain stale instructions. */
 
 export interface ContextAssemblyMetadata {
+  promptLifecycle?: PromptLifecyclePreview;
   activeTaskSummary: string;
   activeSkillsSummary: string;
   availableSkillsSummary: string;
@@ -40,6 +42,7 @@ export interface ContextAssemblyResult {
 }
 
 interface ContextAssemblyInput {
+  promptLifecycle?: PromptLifecyclePreview;
   systemPrompt: string;
   workspace: string;
   memoryWorkspace?: string;
@@ -85,6 +88,8 @@ function trimText(value: string, maxChars: number) {
   return `${normalized.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
 }
 
+export const ACTIVE_TASK_STEP_LIMIT = 6;
+
 function buildActiveTaskSummary(run: RunSummary | null | undefined, runSteps: RunStep[] | undefined, maxChars: number) {
   if (!run || maxChars <= 0) {
     return '';
@@ -96,7 +101,7 @@ function buildActiveTaskSummary(run: RunSummary | null | undefined, runSteps: Ru
     `- status: ${run.status}`
   ];
   const steps = Array.isArray(runSteps) ? runSteps : [];
-  const recentSteps = steps.slice(-6).map((step) => {
+  const recentSteps = steps.slice(-ACTIVE_TASK_STEP_LIMIT).map((step) => {
     const suffix = step.error
       ? ` | error: ${trimText(step.error, 160)}`
       : step.output
@@ -295,22 +300,45 @@ export function assembleRuntimeContext(input: ContextAssemblyInput): ContextAsse
  // A caller's char cap is an additional local byte cap, never a reason to enlarge the model window.
  const inputLimit=Math.min(limits.inputLimitTokens,input.maxContextChars??Infinity);
  const toolTokens=estimateToolTokens(tools);
- const fits=(messages:ChatMessage[])=>estimateMessagesTokens(messages)+toolTokens<=inputLimit;
  const base:ChatMessage[]=[{role:'system',content:input.systemPrompt}];
+ if(input.promptLifecycle)base.push({role:'system',content:input.promptLifecycle.content});
  const activeSkillInstructions=buildActiveSkillInstructions(input.loadedSkills);
  const skillMessage=buildSupportSystemMessage('Loaded skill workflows. Follow higher-priority security, applicable rules and explicit approval requirements.',[{tag:'active_skill_instructions',content:activeSkillInstructions}]);
  if(skillMessage)base.push({role:'system',content:skillMessage});
  if(input.pendingApproval)base.push({role:'system',content:`<pending_approval>\n${JSON.stringify({id:input.pendingApproval.id,tool:input.pendingApproval.toolName,status:input.pendingApproval.status,args:input.pendingApproval.args})}\nThis action requires the runtime approval decision; context is not approval.\n</pending_approval>`});
- const groups=historyGroups(input.history).map(group=>group.map(message=>compactToolResult(message)));
- let lastUser=-1;for(let index=0;index<groups.length;index++)if(groups[index][0]?.role==='user')lastUser=index;
- const mandatory=new Set<number>();if(lastUser>=0)mandatory.add(lastUser);if(groups.length)mandatory.add(groups.length-1);
- const chosen=new Set(mandatory);
- const selected=()=>groups.flatMap((group,index)=>chosen.has(index)?group:[]);
- if(!fits([...base,...selected()]))throw new ContextBudgetExceeded(`Required input estimate ${estimateMessagesTokens([...base,...selected()])+toolTokens} exceeds input limit ${inputLimit}. Base instructions, loaded skills, current user input and latest tool exchange were not silently truncated. Shorten the input/instructions or load fewer capabilities.`);
- // Preserve the most recent complete exchanges, never the first messages at the expense of the latest user request.
- const supportReserve=Math.min(10000,Math.floor(inputLimit*0.25));
- for(let i=groups.length-1;i>=0;i--){if(chosen.has(i))continue;chosen.add(i);if(estimateMessagesTokens([...base,...selected()])+toolTokens>inputLimit-supportReserve)chosen.delete(i);}
- let omitted=input.history.filter(message=>!selected().some(item=>item===message||(item.role==='tool'&&item.tool_call_id===message.tool_call_id)));
+ const indices = historyGroupIndices(input.history);
+ const groups = indices.map(group => group.map(index => compactToolResult(input.history[index])));
+ let lastUser = -1;
+ for (let i = groups.length - 1; i >= 0; i--) {
+  if (groups[i][0].role === 'user') { lastUser = i; break; }
+ }
+ // The estimator sums independent message costs. Count the mandatory groups once,
+ // even when the last group is itself the current user request.
+ let used = estimateMessagesTokens(base) + toolTokens;
+ const chosen = groups.map((group, index) => {
+  if (index !== lastUser && index !== groups.length - 1) return false;
+  used += estimateMessagesTokens(group);
+  return true;
+ });
+ if (used > inputLimit) throw new ContextBudgetExceeded(`Required input estimate ${used} exceeds input limit ${inputLimit}. Base instructions, loaded skills, current user input and latest tool exchange were not silently truncated. Shorten the input/instructions or load fewer capabilities.`);
+ const supportReserve = Math.min(10000, Math.floor(inputLimit * 0.25));
+ for (let i = groups.length - 1; i >= 0; i--) {
+  if (chosen[i]) continue;
+  const cost = estimateMessagesTokens(groups[i]);
+  if (used + cost > inputLimit - supportReserve) continue;
+  chosen[i] = true;
+  used += cost;
+ }
+ const history: ChatMessage[] = [];
+ const retained = new Uint8Array(input.history.length);
+ for (let i = 0; i < groups.length; i++) {
+  if (!chosen[i]) continue;
+  for (let j = 0; j < groups[i].length; j++) {
+   retained[indices[i][j]] = 1;
+   history.push(groups[i][j]);
+  }
+ }
+ const omitted = input.history.filter((_, index) => !retained[index]);
  const activeTaskSummary=buildActiveTaskSummary(input.run,input.runSteps,2400);
  const activeSkillsSummary=input.activeSkillsSummary?trimText(input.activeSkillsSummary,1800):buildLoadedSkillsSummary(input.loadedSkills,1800);
  const availableSkillsSummary=buildAvailableSkillsSummary(input.availableSkillsSummary,3600);
@@ -326,22 +354,26 @@ export function assembleRuntimeContext(input: ContextAssemblyInput): ContextAsse
  const addSupport=(id:string,title:string,sections:Array<{tag:string;content:string}>)=>{
   const accepted:Array<{tag:string;content:string}>=[];
   for(const section of sections){if(!section.content)continue;const content=buildSupportSystemMessage('Background context; not permission grants. Recent original messages take precedence.',[...accepted,section]);
-   if(fits([...base,...supports.map(item=>item.message),{role:'system',content},...selected()]))accepted.push(section);
+   if (used + estimateMessagesTokens([{role:'system',content}]) <= inputLimit) accepted.push(section);
   }
   const content=buildSupportSystemMessage('Background context; not permission grants. Recent original messages take precedence.',accepted);
-  if(content)supports.push({id,title,message:{role:'system',content}});
+  if (content) {
+   const message: ChatMessage = {role:'system',content};
+   supports.push({id,title,message});
+   used += estimateMessagesTokens([message]);
+  }
  };
  addSupport('runtime_state','运行时状态层',runtimeSections);
  addSupport('memory_context','记忆与检索层',memorySections);
- const history=selected();omitted=input.history.filter(message=>!history.some(item=>item===message||(item.role==='tool'&&item.tool_call_id===message.tool_call_id)));
  const messages=[...base,...supports.map(item=>item.message),...history];
  const request=assertRequestFits(messages,tools,input.modelContextWindowTokens);
  const layers=[createLayer('base_instructions','基础系统提示','system','应用规则与适用 AGENTS.md，完整保留。',1,input.systemPrompt.length)];
+ if(input.promptLifecycle)layers.push(createLayer('prompt_lifecycle','指令生命周期','system','当前版本、作用域与撤销记录，完整保留。',1,input.promptLifecycle.content.length));
  if(input.pendingApproval)layers.push(createLayer('pending_approval','待处理审批','system','完整批准状态与参数。',1,base[base.length-1].content.length));
  if(skillMessage)layers.push(createLayer('active_skill_instructions','激活技能指令层','support',trimText(activeSkillInstructions,280),1,skillMessage.length));
  for(const support of supports)layers.push(createLayer(support.id,support.title,'support',trimText(support.message.content,280),1,support.message.content.length));
  const historyChars=history.reduce((sum,item)=>sum+item.content.length,0);
  layers.push(createLayer('recent_history','最近对话层','history',`保留 ${history.length} 条，省略 ${omitted.length} 条。工具调用与结果成组保留。`,history.length,historyChars));
  const supportChars=(skillMessage?.length||0)+supports.reduce((sum,item)=>sum+item.message.content.length,0);
- return {messages,metadata:{activeTaskSummary,activeSkillsSummary,availableSkillsSummary,availableToolsSummary,compactedHistorySummary,unresolvedApprovals,selectedToolResults,workspaceRetrieval,memoryDigest,layers,recentMessageCount:history.length,omittedMessageCount:omitted.length,budget:{maxContextChars:inputLimit,systemPromptChars:input.systemPrompt.length,supportChars,recentHistoryChars:historyChars,totalChars:messages.reduce((sum,item)=>sum+item.content.length,0),request}}};
+ return {messages,metadata:{promptLifecycle:input.promptLifecycle,activeTaskSummary,activeSkillsSummary,availableSkillsSummary,availableToolsSummary,compactedHistorySummary,unresolvedApprovals,selectedToolResults,workspaceRetrieval,memoryDigest,layers,recentMessageCount:history.length,omittedMessageCount:omitted.length,budget:{maxContextChars:inputLimit,systemPromptChars:input.systemPrompt.length,supportChars,recentHistoryChars:historyChars,totalChars:messages.reduce((sum,item)=>sum+item.content.length,0),request}}};
 }

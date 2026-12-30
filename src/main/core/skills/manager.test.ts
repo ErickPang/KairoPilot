@@ -4,6 +4,7 @@ import path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const tempDirs: string[] = []
+const managers: Array<{ dispose(): void }> = []
 const originalCwd = process.cwd()
 
 const mockPaths = {
@@ -67,9 +68,12 @@ ${options.body}`, 'utf-8')
 
 beforeEach(() => {
   vi.resetModules()
+  vi.stubEnv('KAIROPILOT_TEST_ROOT', undefined)
 })
 
 afterEach(async () => {
+  managers.splice(0).forEach(manager => manager.dispose())
+  vi.unstubAllEnvs()
   process.chdir(originalCwd)
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })))
 })
@@ -78,6 +82,7 @@ describe('SkillsManager', () => {
   it('rejects historical skill scopes without recreating their directories', async () => {
     const { SkillsManager } = await import('./manager')
     const manager = new SkillsManager()
+    managers.push(manager)
     expect(() => manager.getAgentSkillsDirectoryPath('retired-agent')).toThrow('Historical Agent skill scopes are read-only')
     await expect(manager.importSkill({sourceFile:'/missing/SKILL.md',scope:'agent:retired-agent'})).rejects.toThrow('Unsupported install scope')
   })
@@ -108,6 +113,7 @@ describe('SkillsManager', () => {
 
     const { SkillsManager } = await import('./manager')
     const manager = new SkillsManager()
+    managers.push(manager)
 
     const mergedSkills = await manager.listMergedSkills('workbench')
 
@@ -151,6 +157,7 @@ describe('SkillsManager', () => {
 
     const { SkillsManager } = await import('./manager')
     const manager = new SkillsManager()
+    managers.push(manager)
 
     await expect(manager.getMetadata('shared-skill', 'workbench')).resolves.toEqual(expect.objectContaining({
       description: 'fresh project copy'
@@ -184,6 +191,7 @@ describe('SkillsManager', () => {
 
     const { SkillsManager } = await import('./manager')
     const manager = new SkillsManager()
+    managers.push(manager)
 
     const snapshot = await manager.getSkillCatalogSnapshot('workbench')
 
@@ -224,6 +232,7 @@ describe('SkillsManager', () => {
 
     const { SkillsManager } = await import('./manager')
     const manager = new SkillsManager()
+    managers.push(manager)
 
     await expect(manager.uninstallSkill({ id: 'custom-public-skill', scope: 'public' })).resolves.toBeUndefined()
     await expect(manager.listPublicSkills()).resolves.not.toContainEqual(expect.objectContaining({ id: 'custom-public-skill' }))

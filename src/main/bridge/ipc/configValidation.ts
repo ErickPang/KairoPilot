@@ -1,3 +1,4 @@
+import { APPROVAL_MODES } from '../../../shared/contracts';
 import { z } from 'zod';
 
 const ProviderTypeSchema = z.enum([
@@ -17,10 +18,13 @@ const StringListSchema = z.array(z.string().trim().min(1)).max(200).default([]);
 
 const ContextWindowSchema=z.number().int().min(4096).max(2000000).optional();
 
+const ModelCapabilitiesSchema = z.object({ images: z.enum(['unknown','supported','unsupported']), tools: z.enum(['unknown','supported','unsupported']) }).strict().optional();
+
 const ModelOptionSchema = z.object({
   id: NonEmptyStringSchema,
   name: NonEmptyStringSchema,
-  contextWindowTokens:ContextWindowSchema
+  contextWindowTokens:ContextWindowSchema,
+  capabilities: ModelCapabilitiesSchema
 });
 
 export const ModelConfigInputSchema = z.object({
@@ -32,7 +36,8 @@ export const ModelConfigInputSchema = z.object({
   apiKeyStored: z.boolean().optional(),
   model: NonEmptyStringSchema,
   availableModels: z.array(ModelOptionSchema).max(500).optional(),
-  contextWindowTokens:ContextWindowSchema
+  contextWindowTokens:ContextWindowSchema,
+  capabilities: ModelCapabilitiesSchema
 });
 
 export const LlmProviderInputSchema = ModelConfigInputSchema.pick({
@@ -57,7 +62,7 @@ export const LlmProviderInputSchema = ModelConfigInputSchema.pick({
 });
 
 const PolicySchema = z.object({
-  approvalMode: z.enum(['never', 'on_write', 'on_external', 'always']),
+  approvalMode: z.enum(APPROVAL_MODES),
   environmentScope: z.enum(['workspace', 'allowed_paths', 'isolated_env']),
   dataClass: z.enum(['public', 'project', 'sensitive']),
   redactSensitiveOutput: z.boolean()
@@ -77,7 +82,9 @@ export const AgentPermissionInputSchema = z.object({
   }),
   shell: z.object({
     enabled: z.boolean(),
-    allowedCommands: StringListSchema
+    allowedCommands: StringListSchema,
+    backgroundTimeoutMs: z.number().int().min(1000).max(3600000).optional(),
+    processIsolation: z.enum(['off','workspace_write']).optional()
   })
 });
 

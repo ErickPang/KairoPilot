@@ -6,6 +6,8 @@ import { toolError, toolOk } from './result';
 
 export const ReadFileTool: ToolDefinition = {
   name: 'read_file',
+  metadata: { source: 'builtin' },
+  parallelSafe: true,
   description: 'Read the content of a file at the specified path.',
   parameters: z.object({
     path: z.string().describe('The absolute path to the file to read.'),
@@ -43,6 +45,8 @@ export const WriteFileTool: ToolDefinition = {
 
 export const ListDirectoryTool: ToolDefinition = {
   name: 'list_directory',
+  metadata: { source: 'builtin' },
+  parallelSafe: true,
   description: 'List files and directories in the specified path.',
   parameters: z.object({
     path: z.string().describe('The absolute path to the directory.'),

@@ -33,6 +33,14 @@ describe('persisted conversation approvals', () => {
     clearSessionApprovalGrants('s');
     expect(policy.allows('operation')).toBe(false);
   });
+  it('records broad web reading as a distinct explicit decision and isolates it by session', () => {
+    const policy = sessionApprovalPolicy('s','context');
+    policy.remember('web-read','approved','session_network_read');
+    expect(policy.allows('web-read')).toBe(true);
+    expect(sessionApprovalPolicy('other','context').allows('web-read')).toBe(false);
+    const row = state.db.prepare('SELECT metadata FROM approval_records WHERE id=?').get('approved') as {metadata:string};
+    expect(JSON.parse(row.metadata).decisionScope).toBe('session_network_read');
+  });
   it('rejects unresolved or cross-conversation approvals, and cascades deletion with the task', () => {
     expect(()=>sessionApprovalPolicy('s','context').remember('op','pending')).toThrow();
     expect(()=>sessionApprovalPolicy('other','context').remember('op','approved')).toThrow();

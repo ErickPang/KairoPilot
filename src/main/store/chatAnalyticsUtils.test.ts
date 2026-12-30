@@ -1,50 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { buildAgentStats, mapMonitoringRows } from './chatAnalyticsUtils';
+import Database from 'better-sqlite3';
+import { initializeChatDatabase } from './chatDb';
+import { queryAgentStats, mapMonitoringRows } from './chatAnalyticsUtils';
 
 describe('chatAnalyticsUtils', () => {
   it('聚合 agent stats 时会忽略不可见消息并统计运行状态', () => {
-    const stats = buildAgentStats({
-      defaultAgentId: 'mainAgent',
-      sessions: [
-        { id: 's1', agent_id: 'agent-a' },
-        { id: 's2', agent_id: null }
-      ],
-      messages: [
-        {
-          session_id: 's1',
-          role: 'assistant',
-          content: 'done',
-          usage: JSON.stringify({ prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }),
-          tool_calls: null
-        },
-        {
-          session_id: 's1',
-          role: 'assistant',
-          content: '',
-          usage: JSON.stringify({ prompt_tokens: 9, completion_tokens: 9, total_tokens: 18 }),
-          tool_calls: null
-        },
-        {
-          session_id: 's2',
-          role: 'user',
-          content: 'hello',
-          usage: null,
-          tool_calls: null
-        }
-      ],
-      runs: [
-        { id: 'r1', agent_id: 'agent-a', status: 'completed' as const },
-        { id: 'r2', agent_id: null, status: 'waiting_approval' as const }
-      ],
-      approvals: [
-        { run_id: 'r1', status: 'approved' as const },
-        { run_id: 'missing', status: 'pending' as const }
-      ],
-      toolCalls: [
-        { run_id: 'r1', status: 'success' as const },
-        { run_id: 'r2', status: 'failed' as const }
-      ]
-    });
+    const db = new Database(':memory:');
+    initializeChatDatabase(db);
+    db.exec(`
+      INSERT INTO sessions(id,title,agent_id,created_at,updated_at) VALUES('s1','','agent-a',1,1),('s2','','',1,1);
+      INSERT INTO messages(id,session_id,role,content,usage,timestamp) VALUES
+        ('m1','s1','assistant','done','{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}',1),
+        ('m2','s1','assistant','','{"total_tokens":18}',2), ('m3','s2','user','hello',NULL,3);
+      INSERT INTO runs(id,session_id,agent_id,goal,user_input,status,created_at,updated_at) VALUES
+        ('r1','s1','agent-a','','','completed',1,1), ('r2','s2','','','','waiting_approval',1,1),
+        ('fork:r1','s1','agent-a','','','completed',1,1);
+      INSERT INTO approval_records(id,run_id,tool_name,args,status,created_at,updated_at) VALUES
+        ('a','r1','test','{}','approved',1,1), ('b','fork:r1','test','{}','pending',1,1);
+      INSERT INTO tool_call_records(id,run_id,tool_name,status,created_at,updated_at) VALUES
+        ('t1','r1','test','success',1,1), ('t2','r2','test','failed',1,1);
+    `);
+    const stats = queryAgentStats(db, 'mainAgent').sort((a,b) => a.agentId.localeCompare(b.agentId));
+    db.close();
 
     expect(stats).toEqual([
       {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   createApprovalRecord,
   createRunStep,
@@ -18,6 +19,7 @@ import type { RuntimeSupportSnapshot } from './runtimeHelpers';
 export interface PendingToolCallSnapshot {
   callId: string;
   toolName: string;
+  toolDefinitionHash?: string;
   args: Record<string, unknown>;
   toolRecordId?: string;
   toolStepId?: string;
@@ -25,6 +27,9 @@ export interface PendingToolCallSnapshot {
 }
 
 export interface RuntimeSnapshot {
+  promptLifecycle?: Record<string, import('../context/promptLifecycle').PromptLifecycleSnapshot>;
+  /** Only explicit caller limits persist; legacy iterationLimit defaults are ignored. */
+  maxIterations?: number;
   systemPrompt: string;
   history: ChatMessage[];
   iterations: number;
@@ -50,6 +55,7 @@ interface CreateApprovalRequestParams {
   runId: string;
   sessionId?: string;
   toolName: string;
+  toolDefinitionHash?: string;
   args: Record<string, unknown>;
   displayArgs: Record<string, unknown>;
   riskLevel?: string;
@@ -126,8 +132,9 @@ export function createApprovalRequest(params: CreateApprovalRequestParams) {
     stepId: approvalStep.id,
     sessionId,
     toolName,
-    toolArgs: args,
+    toolArgs: displayArgs,
     metadata: {
+      ...(redacted ? { argsDigest: approvalDigest(args) } : {}),
       callId,
       toolRecordId,
       toolStepId,
@@ -154,6 +161,7 @@ export function createApprovalRequest(params: CreateApprovalRequestParams) {
     pendingToolCall: {
       callId,
       toolName,
+      toolDefinitionHash: params.toolDefinitionHash,
       args,
       toolRecordId,
       toolStepId,
@@ -182,7 +190,11 @@ export function createApprovalRequest(params: CreateApprovalRequestParams) {
   };
 }
 
-export function prepareApprovalResume(approvalId: string, approved: boolean):
+function approvalDigest(args: Record<string, unknown>) {
+  return createHash('sha256').update(JSON.stringify(args)).digest('hex');
+}
+
+export function prepareApprovalResume(approvalId: string, approved: boolean, validateScope?: (pending: PendingToolCallSnapshot) => void):
   | {
     status: 'ready';
     approval: ApprovalRecord;
@@ -218,12 +230,15 @@ export function prepareApprovalResume(approvalId: string, approved: boolean):
   }
   const pending = snapshot.pendingToolCall;
   if (!pending || pending.toolName !== approval.toolName
-    || JSON.stringify(pending.args) !== JSON.stringify(approval.args)
+    || (approval.metadata?.argsDigest !== undefined
+      ? approvalDigest(pending.args) !== approval.metadata.argsDigest
+      : JSON.stringify(pending.args) !== JSON.stringify(approval.args))
     || (approval.metadata?.callId && approval.metadata.callId !== pending.callId)
     || (pending.approvalStepId && pending.approvalStepId !== approval.stepId)) {
     throw new Error('Approval does not match its pending tool checkpoint.');
   }
 
+  validateScope?.(pending);
   resolveApprovalRecord(approvalId, approved);
   updateRun(run.id, {
     status: 'running',

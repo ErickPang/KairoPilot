@@ -4,6 +4,7 @@ import {KAIRO_INVOKE as C} from '../../../shared/ipc';
 import {memoryState,setMemoryEnabled} from '../../store/intelligence';
 import {requireMemoryProject,editProjectMemory,stopProjectMemoryJobs,retryProjectMemory} from '../../services/projectMemoryService';
 import {requireTask} from '../../services/taskSettingsService';
+import {scheduleQueuedMessages} from './agentHandlerService';
 import {stopDelegatedTask,retryDelegatedTask,delegatedTasksWithBudget} from '../../services/delegationService';
 const id=z.string().trim().min(1).max(200);
 export function registerIntelligenceHandlers(){
@@ -13,5 +14,5 @@ export function registerIntelligenceHandlers(){
   ipcMain.handle(C.projectMemoryRetry,(_,value)=>{const input=z.object({projectId:id,runId:id,revision:z.number().int().positive()}).strict().parse(value);return retryProjectMemory(input.projectId,input.runId,input.revision);});
   ipcMain.handle(C.delegationList,(_,value)=>delegatedTasksWithBudget(requireTask(id.parse(value)).id));
   ipcMain.handle(C.delegationStop,(_,value)=>{const input=z.object({sessionId:id,id}).strict().parse(value);return stopDelegatedTask(input.sessionId,input.id);});
-  ipcMain.handle(C.delegationRetry,(_,value)=>{const input=z.object({sessionId:id,id,revision:z.number().int().positive()}).strict().parse(value);return retryDelegatedTask(input.sessionId,input.id,input.revision);});
+  ipcMain.handle(C.delegationRetry,(event,value)=>{const input=z.object({sessionId:id,id,revision:z.number().int().positive()}).strict().parse(value);return retryDelegatedTask(input.sessionId,input.id,input.revision).finally(() => scheduleQueuedMessages(event.sender, input.sessionId));});
 }

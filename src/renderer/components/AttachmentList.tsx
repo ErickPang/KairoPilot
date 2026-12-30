@@ -1,3 +1,5 @@
+import {attachmentReadiness} from '../../shared/attachmentReadiness';
+import {useTranslation} from '../hooks/useTranslation';
 import type { ChatAttachment } from '../types';
 import { IconX } from './Icons';
 
@@ -8,6 +10,7 @@ function formatBytes(value: number) {
 }
 
 export function AttachmentList({ attachments, onRemove, compact = false, disabled = false }: { attachments?: ChatAttachment[]; onRemove?: (id: string) => void; compact?: boolean; disabled?: boolean }) {
+  const {t}=useTranslation();
   if (!attachments || attachments.length === 0) {
     return null;
   }
@@ -23,6 +26,7 @@ export function AttachmentList({ attachments, onRemove, compact = false, disable
           )}
           <span className="attachment-meta">
             <span className="attachment-name" title={attachment.name}>{attachment.name}</span>
+            <small>{t(`product.document.${attachmentReadiness(attachment)}`)}</small>
             <span className="attachment-size">{formatBytes(attachment.size)}</span>
           </span>
           {onRemove && (

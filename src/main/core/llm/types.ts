@@ -19,6 +19,8 @@ export interface ChatMessage {
   usage?: LLMUsage;
   attachments?: ChatAttachment[];
   references?: import('../../../shared/contracts').ContextReference[];
+  interrupted?: boolean;
+  attemptId?: string;
 }
 
 export interface LLMConfig {
@@ -28,6 +30,7 @@ export interface LLMConfig {
   model: string;
   maxRetries?: number;
   contextWindowTokens?: number;
+  capabilities?: import('../../../shared/contracts').ModelCapabilities;
 }
 
 export interface ToolDefinition {
@@ -35,6 +38,9 @@ export interface ToolDefinition {
   description: string;
   parameters: z.ZodSchema;
   parametersJsonSchema?: Record<string, unknown>;
+  definitionHash?: string;
+  /** Opt-in only for independent, read-only builtin tools. */
+  parallelSafe?: boolean;
   execute: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
   metadata?: {
     source?: 'builtin' | 'plugin' | 'skill';
@@ -42,6 +48,9 @@ export interface ToolDefinition {
     pluginName?: string;
     pluginScope?: string;
     originalToolName?: string;
+    pluginConnectionId?: string;
+    pluginPackageHash?: string;
+    pluginCatalogHash?: string;
     riskLevel?: 'low' | 'medium' | 'high' | 'critical';
   };
 }
@@ -106,6 +115,7 @@ export type LLMStreamEvent =
     }
   | {
       type: 'completed';
+      finishReason?: string;
       provider: ProviderType;
       model: string;
     }

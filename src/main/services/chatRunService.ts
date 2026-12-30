@@ -13,6 +13,16 @@ export function getLatestRunForActiveAgentSession(sessionId: string) {
 }
 
 export function getPendingApprovalForActiveAgentSession(sessionId?: string) {
+  const approval = readPendingApproval(sessionId);
+  if (!approval?.metadata?.redacted) return approval;
+  const { argsDigest: _digest, ...metadata } = approval.metadata;
+  const display = metadata.redactedArgs;
+  const args = display && typeof display === 'object' && !Array.isArray(display)
+    ? display as Record<string, unknown> : {};
+  return { ...approval, args, metadata: { ...metadata, redactedArgs: args } };
+}
+
+function readPendingApproval(sessionId?: string) {
   if (sessionId) {
     if (!getSessionForActiveAgent(sessionId)) {
       return null;

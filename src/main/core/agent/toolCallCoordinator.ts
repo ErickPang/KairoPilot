@@ -24,6 +24,7 @@ import {
   getToolMetadataPolicyTags,
   recordToolFailure
 } from './toolPipeline';
+import { toolDefinitionHash } from './toolStep';
 
 type RuntimeToolHandlerResult =
   | { type: 'continue' }
@@ -50,7 +51,8 @@ interface ToolCallExecutionHooks {
 }
 
 interface HandleToolCallParams extends ToolCallExecutionHooks {
-  tools: Map<string, ToolDefinition>;
+  tools: ReadonlyMap<string, ToolDefinition>;
+  allowApproval?: boolean;
   permissionGuard: PermissionGuard;
   runId: string;
   sessionId?: string;
@@ -156,15 +158,16 @@ export async function handleToolCall(params: HandleToolCallParams): Promise<Runt
   }
 
   const args = validation.data as Record<string, unknown>;
+  const storedArgs = permissionGuard.shouldRedactSensitiveOutput() ? redactSensitiveValue(args) : args;
   const toolStep = createRunStep(runId, 'tool_call', `调用工具 ${toolName}`, {
     status: 'running',
     input: {
       tool: toolName,
-      args,
+      args: storedArgs,
       callId: call.id
     }
   });
-  const toolRecordId = createToolCallRecord(runId, toolStep.id, toolName, args);
+  const toolRecordId = createToolCallRecord(runId, toolStep.id, toolName, storedArgs);
   const permissionDecision = checkPermission(permissionGuard, toolName, args);
   const policyTags = [...getPolicyTags(toolName, args, permissionGuard), ...toolMetadataTags];
 
@@ -188,12 +191,19 @@ export async function handleToolCall(params: HandleToolCallParams): Promise<Runt
   }
 
   if (permissionDecision.kind === 'approval') {
+    if (params.allowApproval === false) {
+      await recordToolFailure({ ...params, toolName, callId: call.id, args: permissionDecision.args, toolStepId: toolStep.id, toolRecordId, policyTags, errorMessage: 'Permission changed before dispatch. Request this tool again for approval.' });
+      return { type: 'continue' };
+    }
     const riskLevel = permissionGuard.getToolRiskLevel(toolName, permissionDecision.args);
+    const sessionApproval = sessionId ? permissionGuard.getSessionApprovalScope(toolName, permissionDecision.args) : undefined;
     const approval = createApprovalRequest({
-      sessionApproval: sessionId ? permissionGuard.getSessionApprovalScope(toolName, permissionDecision.args) : undefined,
+      sessionApproval: sessionApproval && permissionGuard.shouldRedactSensitiveOutput()
+        ? { ...sessionApproval, target: String(redactSensitiveValue(sessionApproval.target)) } : sessionApproval,
       runId,
       sessionId,
       toolName,
+      toolDefinitionHash: toolDefinitionHash(tool),
       args: permissionDecision.args,
       displayArgs: permissionGuard.shouldRedactSensitiveOutput()
         ? redactSensitiveValue(permissionDecision.args) as Record<string, unknown>
@@ -262,10 +272,11 @@ export async function resumePendingToolCall(params: ResumePendingToolCallParams)
     ...getToolMetadataPolicyTags(tool)
   ];
 
-  if (!approved || !tool) {
+  const changed = tool && pendingToolCall.toolDefinitionHash && toolDefinitionHash(tool) !== pendingToolCall.toolDefinitionHash;
+  if (!approved || !tool || changed) {
     const errorMessage = !approved
       ? `User denied permission for ${pendingToolCall.toolName}.`
-      : `Tool ${pendingToolCall.toolName} not found.`;
+      : changed ? 'Tool definition changed after approval was requested. Request a new tool call and approval.' : `Tool ${pendingToolCall.toolName} not found.`;
     await recordToolFailure({
       runId: run.id,
       sessionId: run.sessionId,
